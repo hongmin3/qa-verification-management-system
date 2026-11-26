@@ -8,6 +8,8 @@
 
 ## 2026-11-26 운영 비교 평가 기준 판 갱신
 
+- REQ-VXVUECHATBOT-027: 같은 날 VXvue 사양서가 `사양서2(261126)`으로 다시 바뀌어 지침 비교가 비교 불가(`SOURCE_CHANGED`)로 끝났다. 기준 파일을 새 판으로 갱신했다. 82쪽 조건(최대 6장, 재스티칭 불가)과 87쪽 화면(OID 171, Physical Matching·Pattern Matching)을 새 판 원본과 직접 대조해 기존 채점 조건을 유지했다.
+
 - REQ-VXVUECHATBOT-027: 운영 비교의 VXvue 이미지·스티칭 평가 기준 파일을 11월 25일 자료 판(`사양서2(261125)`)으로 갱신했다. 옛 판 고정 때문에 지침 비교가 모두 비교 불가(`SOURCE_CHANGED`)로 끝나 벨라룬·VXvue 지침 업로드가 막혔다. 82쪽 조건(최대 6장, 재스티칭 불가)과 87쪽 화면(OID 171, Physical Matching·Pattern Matching)을 새 판 원본과 직접 대조해 기존 채점 조건을 유지했다.
 
 ## 2026-11-25 ALM 신규 TC 등록 순서
