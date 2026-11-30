@@ -173,8 +173,7 @@ def run(config, snapshot_date: str | None = None, force: bool = False, publish: 
                         previous.replace(public)
                     raise
             archive_and_publish(knowledge_folder=config.knowledge_folder, generated_pdfs=[p.path for p in pdfs],
-                                file_date=stamp, finalize=finalize, lock_dir=config.publish_lock_dir,
-                                replace_pattern=config.publish_pattern)
+                                file_date=stamp, finalize=finalize, replace_pattern=config.publish_pattern)
             logger.info('SRS 수집·PDF 배포 완료: %d건 / PDF %d개', len(records), len(pdfs))
             return result
         except Exception as exc:

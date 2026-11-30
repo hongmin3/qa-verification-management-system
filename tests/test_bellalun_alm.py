@@ -38,7 +38,9 @@ def test_livedoc_and_target_version_both_define_the_production_export():
     assert stats.expected_total == 1 and not stats.errors
 
 
-def test_scoped_publication_keeps_legacy_and_other_version(tmp_path):
+def test_scoped_publication_keeps_legacy_and_other_version(tmp_path, monkeypatch):
+    from app.modules.knowledge.srs_crawler import publish
+    monkeypatch.setattr(publish, '_default_lock_dir', lambda: tmp_path / 'locks')
     folder = tmp_path / 'knowledge'
     folder.mkdir()
 
@@ -53,7 +55,7 @@ def test_scoped_publication_keeps_legacy_and_other_version(tmp_path):
     old = pdf(folder / '(사양서) 1.0.12(261119).pdf')
     original = {path.name: path.read_bytes() for path in (legacy, other, old)}
     latest = pdf(tmp_path / '(사양서) 1.0.12(261120).pdf')
-    result = archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=folder, generated_pdfs=[latest],
+    result = archive_and_publish(knowledge_folder=folder, generated_pdfs=[latest],
                                  file_date='261120', replace_pattern='(사양서) 1.0.12(*).pdf')
     assert result.retained == [old.name]
     assert not old.exists()

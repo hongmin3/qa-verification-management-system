@@ -18,11 +18,13 @@ def contention_errors(os_name: str) -> frozenset:
 
 
 CONTENTION_ERRORS = contention_errors(os.name)
+FINAL_ATTEMPT_SECONDS = 0.001
 
 
 class RunLock:
     def __init__(self, path: Path, *, timeout: float = 0.0, message: str = 'SRS 수집이 이미 실행 중입니다.'):
-        if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0:
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or timeout < 0):
             raise ValueError(f'잠금 대기 시간은 0 이상의 유한한 값이어야 합니다: {timeout!r}')
         self.path = path
         self.timeout = timeout
@@ -49,11 +51,21 @@ class RunLock:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise LockHeldError(self.message) from exc
-                    # 남은 시간이 짧아도 기한 전에 한 번 더 시도하도록 남은 시간의 절반만 잔다.
-                    time.sleep(min(0.1, max(0.01, remaining / 2)))
-                    # 기한이 지난 뒤에는 잠금이 풀렸어도 잡지 않는다.
-                    if time.monotonic() >= deadline:
-                        raise LockHeldError(self.message) from exc
+                    if remaining >= FINAL_ATTEMPT_SECONDS:
+                        # 기한을 넘겨 자지 않도록 남은 시간의 절반만 잔다.
+                        time.sleep(min(0.1, remaining / 2))
+                        # 기한이 지난 뒤에는 잠금이 풀렸어도 잡지 않는다.
+                        if time.monotonic() >= deadline:
+                            raise LockHeldError(self.message) from exc
+                        continue
+                    # 기한 직전이면 자지 않고 마지막으로 한 번 더 시도한다.
+                    try:
+                        self._try_lock()
+                        return self
+                    except OSError as last:
+                        if last.errno not in CONTENTION_ERRORS:
+                            raise
+                        raise LockHeldError(self.message) from last
         except BaseException:
             # 중단·쓰기 오류 등 어떤 실패에도 잠금 파일 핸들을 남기지 않는다.
             self.handle.close()

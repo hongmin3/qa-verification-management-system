@@ -32,7 +32,7 @@ class PublishLockTimeout(LockHeldError):
 
 
 def _default_lock_dir() -> Path:
-    # 설정(load_config)과 같은 프로젝트 루트에서 호출 시점에 계산한다.
+    # 모든 배포가 프로젝트 한 곳의 잠금을 쓴다. 호출 시점의 프로젝트 루트로 계산한다.
     from app.core.config import get_settings
     return publish_lock_dir(get_settings().root)
 
@@ -44,19 +44,32 @@ def _publish_lock_path(knowledge_folder: Path, lock_dir: Path) -> Path:
     return Path(lock_dir) / f'publish-{digest}.lock'
 
 
+def _external_path(path: Path) -> Path:
+    # Windows 긴 경로 접두사(\\?\, \\?\UNC\)를 뗀 일반 경로.
+    name = str(path)
+    if os.name == 'nt' and name.startswith('\\\\?\\UNC\\'):
+        return Path('\\\\' + name[8:])
+    if os.name == 'nt' and name.startswith('\\\\?\\'):
+        return Path(name[4:])
+    return path
+
+
 def _check_lock_dir(lock_dir: Path, knowledge_folder: Path) -> None:
     # 잠금 파일이 지식 폴더 안이나 그 부모에 생기면 지식 해시·목록에 섞인다.
-    lock = Path(os.path.normcase(str(Path(lock_dir).resolve())))
-    folder = Path(os.path.normcase(str(knowledge_folder)))
+    lock = Path(os.path.normcase(str(_external_path(_filesystem_path(lock_dir).resolve()))))
+    folder = Path(os.path.normcase(str(_external_path(knowledge_folder))))
     if lock == folder or folder in lock.parents or lock == folder.parent:
         raise ValueError(f'배포 잠금 폴더는 지식 폴더 안이나 그 부모에 둘 수 없습니다: {lock_dir}')
 
 
 @contextmanager
-def _publish_lock(knowledge_folder: Path, lock_dir: Path, timeout: float):
-    lock = RunLock(_publish_lock_path(knowledge_folder, lock_dir), timeout=timeout,
-                   message=f'같은 지식 폴더에 다른 배포가 진행 중이라 {timeout:g}초 기다린 뒤 배포를 중단했습니다: '
-                           f'{knowledge_folder}')
+def _publish_lock(knowledge_folder: Path, timeout: float):
+    lock_dir = _default_lock_dir()
+    _check_lock_dir(lock_dir, knowledge_folder)
+    lock = RunLock(_publish_lock_path(knowledge_folder, lock_dir), timeout=timeout)
+    # 대기 시간은 RunLock이 먼저 검사한다. 안내 문구는 그 뒤에 만든다.
+    lock.message = (f'같은 지식 폴더에 다른 배포가 진행 중이라 {timeout:g}초 기다린 뒤 배포를 중단했습니다: '
+                    f'{knowledge_folder}')
     try:
         lock.__enter__()
     except LockHeldError as exc:
@@ -388,7 +401,6 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
                         file_date: str,
                         replace_pattern: str = '(사양서)*.pdf',
                         finalize: Callable[[PublishResult], None] | None = None,
-                        lock_dir: Path | None = None,
                         lock_timeout: float = PUBLISH_LOCK_TIMEOUT_SECONDS) -> PublishResult:
     if knowledge_folder is None or not generated_pdfs:
         raise ValueError('배포 폴더와 PDF가 필요합니다.')
@@ -400,16 +412,8 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         raise ValueError('PDF 이름이 중복되었습니다.')
     expected = {p.name: inspect_pdf(p) for p in generated_pdfs}
     _filesystem_path(knowledge_folder).mkdir(parents=True, exist_ok=True)
-    knowledge_folder = _filesystem_path(knowledge_folder).resolve(strict=True)
-    if os.name == 'nt':
-        name = str(knowledge_folder)
-        if name.startswith('\\\\?\\UNC\\'):
-            knowledge_folder = Path('\\\\' + name[8:])
-        elif name.startswith('\\\\?\\'):
-            knowledge_folder = Path(name[4:])
-    lock_dir = lock_dir if lock_dir is not None else _default_lock_dir()
-    _check_lock_dir(lock_dir, knowledge_folder)
-    with _publish_lock(knowledge_folder, lock_dir, lock_timeout):
+    knowledge_folder = _external_path(_filesystem_path(knowledge_folder).resolve(strict=True))
+    with _publish_lock(knowledge_folder, lock_timeout):
         knowledge_id = _path_identity(knowledge_folder)
         with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
             return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,

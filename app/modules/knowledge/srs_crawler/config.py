@@ -6,7 +6,7 @@ from typing import Any
 import yaml
 from app.core.config import get_settings
 from app.core.product_config import load_product_config
-from .util import publish_lock_dir, validate_replace_pattern
+from .util import validate_replace_pattern
 
 @dataclass
 class ProjectSpec:
@@ -60,7 +60,6 @@ class Config:
     raw: dict[str, Any] = field(default_factory=dict)
     collection_scope: str = ''
     publish_pattern: str = '(사양서)*.pdf'
-    publish_lock_dir: Path | None = None
 
 
 class ConfigError(RuntimeError):
@@ -111,8 +110,6 @@ def load_config(root: Path | None = None, *, profile: str = '') -> Config:
         pdf_timeout_seconds=int(render.get('pdf_timeout_seconds', 300)), raw=raw,
         collection_scope=raw.get('collection_scope', ''), publish_pattern=publish_pattern,
         # 프로필이 달라도 같은 지식 폴더에 배포하므로 모든 프로필이 같은 잠금 폴더를 쓴다.
-        # 설정을 읽는 루트와 상관없이 직접 호출과 같은 프로젝트 루트를 쓴다.
-        publish_lock_dir=publish_lock_dir(settings.root),
     )
 
 
