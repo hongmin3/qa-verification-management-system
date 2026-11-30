@@ -86,18 +86,19 @@ def _staging_path(path: Path) -> Path:
     if os.name != 'nt':
         return path
     # The physical path plus the staging tree and PDF name can exceed MAX_PATH.
-    name = str(path.absolute())
-    if name.startswith('\\\\?\\'):
+    if str(path).startswith('\\\\?\\'):
         return path
+    name = os.path.abspath(path)
     if name.startswith('\\\\'):
         return Path('\\\\?\\UNC\\' + name[2:])
     return Path('\\\\?\\' + name)
 
 
 def _filesystem_path(path: Path) -> Path:
-    if os.name == 'nt' and len(str(path.absolute())) >= 248:
-        return _staging_path(path)
-    return path
+    if os.name != 'nt' or str(path).startswith('\\\\?\\'):
+        return path
+    normalized = Path(os.path.abspath(path))
+    return _staging_path(normalized) if len(str(normalized)) >= 248 else normalized
 
 
 def _directory_matches(path: Path, expected: tuple[int, int], *, parent_fd: int | None = None) -> bool:

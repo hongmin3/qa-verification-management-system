@@ -947,13 +947,18 @@ def test_created_root_replaced_before_delete_is_preserved(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows 보관 경로 MAX_PATH 경계')
-def test_long_path_archive_keeps_external_path_format(tmp_path):
+@pytest.mark.parametrize('parent_segment', [False, True])
+def test_long_path_archive_keeps_external_path_format(tmp_path, parent_segment):
     publish = module('publish')
     live = tmp_path / ('k' * (236 - len(str(tmp_path)) - 1))
     old = pdf(live / '(사양서) a.pdf', 'old')
     new = pdf(tmp_path / 'source' / '(사양서) b.pdf', 'new')
     before = old.read_bytes()
-    result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    directory, source = live, new
+    if parent_segment:
+        directory = live.parent / ('x' * 190) / '..' / live.name
+        source = new.parent / ('x' * 190) / '..' / new.name
+    result = publish.archive_and_publish(knowledge_folder=directory, generated_pdfs=[source], file_date='261013')
     archive = Path(result.org_folder)
     assert len(str(archive)) > 260 and archive.parent == live / '_이전판'
     assert not str(archive).startswith('\\\\?\\')
