@@ -1,6 +1,7 @@
 """Validates: REQ-SYNC-003. 합성 문서로 배포 실패와 수집 경계를 검증한다."""
 import importlib
 import json
+import os
 from pathlib import Path
 
 import fitz
@@ -52,15 +53,14 @@ def test_failed_final_readback_rolls_back_same_name_overwrite(tmp_path, monkeypa
     old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
     before = old.read_bytes()
     new = pdf(tmp_path / 'source' / old.name, 'new')
-    replace = Path.replace
+    replace = publish._replace_file
     corrupted = []
-    def corrupt_once(path, target):
-        result = replace(path, target)
+    def corrupt_once(path, target, fd):
+        replace(path, target, fd)
         if Path(target) == old and not corrupted:
             corrupted.append(True)
             old.write_bytes(b'corrupt final destination')
-        return result
-    monkeypatch.setattr(Path, 'replace', corrupt_once)
+    monkeypatch.setattr(publish, '_replace_file', corrupt_once)
     with pytest.raises((ValueError, RuntimeError)):
         publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
     assert corrupted
@@ -350,11 +350,11 @@ def _junction(link, target):
     ('bellalun', 'Bellalun Viewer 지식파일', 'Bellalun Viewer',
      '(사양서) Bellalun Viewer ALM 사양서 1.0.12(261201).pdf', '(사양서) Bellalun Viewer ALM 사양서 1.0.12(261130).pdf'),
 ])
-def test_previous_versions_stay_in_product_folder_through_legacy_path(
+def test_archive_via_link(
         tmp_path, product, folder, legacy, current_name, previous_name):
     """Validates: REQ-SYNC-003. 이전판은 제품 지식 폴더 안에만 남고 상위 ORG를 만들지 않는다."""
     publish = module('publish')
-    integrated = tmp_path / 'product-qa-automation' / 'products' / product
+    integrated = tmp_path / 'new' / product
     physical = integrated / folder
     history = physical / '_이전판' / '2026-11-12'
     pdf(history / '(사양서) 과거.pdf', 'history')
@@ -464,7 +464,7 @@ def test_archive_cleanup_failure_keeps_original_error(tmp_path, monkeypatch, cap
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
     rmtree = publish.shutil.rmtree
     def locked(path, *args, **kwargs):
-        if Path(path).parent.name == '_이전판':
+        if Path(path).name == 'discarded-archive':
             raise PermissionError('synthetic indexer lock')
         return rmtree(path, *args, **kwargs)
     monkeypatch.setattr(publish.shutil, 'rmtree', locked)
@@ -475,6 +475,7 @@ def test_archive_cleanup_failure_keeps_original_error(tmp_path, monkeypatch, cap
                                     finalize=fail_completion)
     assert old.read_bytes() == before and not (live / new.name).exists()
     assert any('보관 폴더' in r.getMessage() for r in caplog.records)
+    assert not (live / '_이전판').exists()
     assert not list(tmp_path.glob('.srs-publish-*'))
 
 
@@ -601,3 +602,285 @@ def test_same_file_bytes_compares_in_chunks(tmp_path):
         assert publish._same_file_bytes(a, b, chunk_size=chunk_size) is True
         assert publish._same_file_bytes(a, c, chunk_size=chunk_size) is False
         assert publish._same_file_bytes(a, d, chunk_size=chunk_size) is False
+
+
+def test_rollback_restores_physical_knowledge_after_legacy_junction_changes(tmp_path):
+    publish = module('publish')
+    old = pdf(tmp_path / 'physical' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    other = pdf(tmp_path / 'other' / old.name, 'unrelated data')
+    other_before = other.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    legacy = tmp_path / 'legacy'
+    _junction(legacy, old.parent)
+
+    def fail_after_retarget(result):
+        if hasattr(legacy, 'is_junction') and legacy.is_junction():
+            legacy.rmdir()
+        else:
+            legacy.unlink()
+        _junction(legacy, other.parent)
+        raise OSError('finalize failed')
+
+    with pytest.raises(OSError, match='finalize failed'):
+        publish.archive_and_publish(knowledge_folder=legacy, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_after_retarget)
+    assert old.read_bytes() == before
+    assert other.read_bytes() == other_before
+    assert not (old.parent / '_이전판').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 배포 이름 바꾸기 경합')
+def test_archive_swapped_right_after_publication_is_never_owned(tmp_path, monkeypatch):
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    root = old.parent / '_이전판'
+    root.mkdir()
+    foreign = pdf(tmp_path / 'foreign' / 'keep.pdf', 'foreign')
+    kept = foreign.read_bytes()
+    rename = Path.rename
+
+    def swap_after_rename(path, destination):
+        result = rename(path, destination)
+        if path.name == 'archive' and destination.parent == root:
+            rename(destination, tmp_path / 'displaced')
+            rename(foreign.parent, destination)
+        return result
+
+    monkeypatch.setattr(Path, 'rename', swap_after_rename)
+
+    def cannot_finalize(result):
+        raise OSError('finalize failed')
+
+    with pytest.raises((OSError, RuntimeError)):
+        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+                                    finalize=cannot_finalize)
+    assert old.read_bytes() == before
+    assert any(p.read_bytes() == kept for p in root.rglob('keep.pdf'))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 정션 경합')
+def test_archive_parent_cannot_be_retargeted_during_windows_publication(tmp_path, monkeypatch):
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    root = old.parent / '_이전판'
+    root.mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    rename = Path.rename
+    attempted = []
+
+    def retarget_before_rename(path, destination):
+        if path.name == 'archive' and destination.parent == root:
+            attempted.append(True)
+            try:
+                rename(root, tmp_path / 'displaced')
+            except PermissionError:
+                pass
+            else:
+                _junction(root, outside)
+        return rename(path, destination)
+
+    monkeypatch.setattr(Path, 'rename', retarget_before_rename)
+    result = publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+    assert attempted
+    assert not list(outside.iterdir())
+    assert Path(result.org_folder).parent.resolve() == root
+
+
+def test_rollback_preserves_archive_swapped_immediately_before_cleanup(tmp_path, monkeypatch):
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    foreign = pdf(tmp_path / 'foreign' / 'keep.pdf', 'foreign')
+    kept = foreign.read_bytes()
+    archive = None
+    attempted = []
+    matches = publish._directory_matches
+
+    def swap_after_identity_read(path, expected, **kwargs):
+        owned = matches(path, expected, **kwargs)
+        if path == archive and owned and not attempted:
+            attempted.append(True)
+            archive.rename(tmp_path / 'displaced')
+            foreign.parent.rename(archive)
+        return owned
+
+    monkeypatch.setattr(publish, '_directory_matches', swap_after_identity_read)
+
+    def fail_completion(result):
+        nonlocal archive
+        archive = Path(result.org_folder)
+        raise OSError('finalize failed')
+
+    with pytest.raises(OSError, match='finalize failed'):
+        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_completion)
+    assert attempted
+    assert old.read_bytes() == before
+    assert [p.read_bytes() for p in tmp_path.rglob('keep.pdf')] == [kept]
+
+
+def test_atomic_archive_move_preserves_late_empty_name_collision(tmp_path, monkeypatch):
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    collision = {}
+    move = publish._publish_directory
+
+    def create_collision(source, destination, parent_fd):
+        if source.name == 'archive':
+            destination.mkdir()
+            collision[destination] = publish._path_identity(destination)
+        return move(source, destination, parent_fd)
+
+    monkeypatch.setattr(publish, '_publish_directory', create_collision)
+
+    with pytest.raises(FileExistsError):
+        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+    assert old.read_bytes() == before
+    assert len(collision) == 1
+    existing, identity = collision.popitem()
+    assert publish._path_identity(existing) == identity
+    assert not list(existing.iterdir())
+
+
+def test_cleanup_guard_mismatch_preserves_original_failure(tmp_path, monkeypatch, caplog):
+    from contextlib import contextmanager
+
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    guard = publish._guard_directory
+    rollback = False
+
+    @contextmanager
+    def guard_after_root_change(path, *args, **kwargs):
+        if rollback and path.name == '_이전판' and not (tmp_path / 'original-archive').exists():
+            path.rename(tmp_path / 'original-archive')
+            pdf(path / 'replacement' / 'keep.pdf', 'foreign')
+        with guard(path, *args, **kwargs) as fd:
+            yield fd
+
+    monkeypatch.setattr(publish, '_guard_directory', guard_after_root_change)
+
+    def fail_completion(result):
+        nonlocal rollback
+        rollback = True
+        raise OSError('original failure')
+
+    with pytest.raises(OSError, match='original failure'):
+        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_completion)
+    assert old.read_bytes() == before
+    assert (old.parent / '_이전판' / 'replacement' / 'keep.pdf').exists()
+    assert '보관 폴더' in caplog.text
+
+
+@pytest.mark.parametrize('stamp', ['../../ORG/261201', r'..\..\ORG\261201', '2026/12/01', '2026-12-01'])
+def test_archive_stamp_is_a_six_digit_filename_component(tmp_path, stamp):
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    with pytest.raises(ValueError, match='배포 날짜'):
+        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date=stamp)
+    assert old.read_bytes() == before
+    assert not (old.parent / '_이전판').exists() and not (tmp_path / 'ORG').exists()
+
+
+def test_unavailable_file_identity_is_not_evidence_for_removal(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import stat
+
+    publish = module('publish')
+    pretend = SimpleNamespace(st_ino=0, st_dev=1, st_mode=stat.S_IFDIR)
+    monkeypatch.setattr(Path, 'lstat', lambda self: pretend)
+    assert not publish._directory_matches(tmp_path, (1, 0))
+
+
+def test_windows_name_surrogate_is_distinct_from_cloud_placeholder():
+    from types import SimpleNamespace
+    import stat
+
+    publish = module('publish')
+    assert publish._is_redirect(SimpleNamespace(st_mode=stat.S_IFDIR, st_reparse_tag=0xA0000003))
+    assert not publish._is_redirect(SimpleNamespace(st_mode=stat.S_IFDIR, st_reparse_tag=0x9000001A))
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX의 디렉터리 이동 중 상대 FD 동작')
+def test_posix_folder_swap_does_not_write_to_replacement(tmp_path, monkeypatch):
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    foreign = pdf(tmp_path / 'foreign' / old.name, 'unrelated')
+    foreign_before = foreign.read_bytes()
+    moved = tmp_path / 'original'
+    replace = publish._replace_file
+
+    def swap_at_publish(source, dest, fd):
+        if source.parent.name == 'incoming':
+            live.rename(moved)
+            foreign.parent.rename(live)
+        replace(source, dest, fd)
+
+    monkeypatch.setattr(publish, '_replace_file', swap_at_publish)
+    with pytest.raises((RuntimeError, OSError), match='폴더가 바뀌었습니다'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    assert (moved / old.name).read_bytes() == before
+    assert (live / old.name).read_bytes() == foreign_before
+    assert not (moved / '_이전판').exists() and not (live / '_이전판').exists()
+
+
+@pytest.mark.parametrize('profile', ['', 'bellalun-1.0.12', 'bellalun-2.0.0'])
+def test_profile_archive_boundary(tmp_path, monkeypatch, profile):
+    from types import SimpleNamespace
+
+    engine, _, collected = pipeline_fixture(tmp_path, monkeypatch)
+    config = module('config')
+    filename = f'srs-crawler-{profile}.yaml' if profile else 'srs-crawler.yaml'
+    profile_file = Path(__file__).resolve().parents[1] / 'config' / filename
+    (tmp_path / 'config').mkdir()
+    (tmp_path / 'config' / filename).write_bytes(profile_file.read_bytes())
+    physical = tmp_path / 'integrated' / 'knowledge'
+    physical.mkdir(parents=True)
+    legacy = tmp_path / 'legacy' / 'knowledge'
+    legacy.parent.mkdir()
+    _junction(legacy, physical)
+    settings = SimpleNamespace(root=tmp_path, get=lambda key, default: default,
+                               secrets=SimpleNamespace(polarion_host='https://alm.example', polarion_token='synthetic'))
+    monkeypatch.setattr(config, 'get_settings', lambda: settings)
+    monkeypatch.setattr(config, 'load_product_config', lambda slug: SimpleNamespace(
+        knowledge_source=SimpleNamespace(dir=str(legacy))))
+    cfg = config.load_config(profile=profile)
+    expected_output = tmp_path / 'output' / 'srs_crawler'
+    assert cfg.base_dir == (expected_output / profile if profile else expected_output)
+    # pytest's worktree path is longer than the fixed production root. Keep the PDF fixture below MAX_PATH.
+    cfg.base_dir = tmp_path / 'out'
+
+    first = engine.run(cfg)
+    assert first['status'] == 'SUCCESS' and first['published']
+    assert len(first['files']) == (1 if profile else 2)
+    assert not (physical / '_이전판').exists()
+    first_pdfs = {f['name']: (physical / f['name']).read_bytes() for f in first['files']}
+    history = pdf(physical / '_이전판' / 'existing' / 'previous.pdf', 'kept')
+    history_before = history.read_bytes()
+
+    assert engine.run(cfg)['reused']
+    assert len(collected) == len(cfg.projects)
+    repeated = engine.run(cfg, force=True)
+    assert repeated['status'] == 'SUCCESS' and repeated['published'] and not repeated['reused']
+    assert len(collected) == 2 * len(cfg.projects)
+    archive = Path(repeated['deployment']['org_folder'])
+    assert archive.parent == physical / '_이전판'
+    assert _tree(archive) == first_pdfs
+    assert history.read_bytes() == history_before
+    assert not (legacy.parent / 'ORG').exists() and not (physical.parent / 'ORG').exists()
