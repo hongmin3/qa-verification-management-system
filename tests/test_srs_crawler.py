@@ -1260,10 +1260,12 @@ def test_direct_and_pipeline_publication_use_the_same_lock_file(tmp_path, monkey
 
     monkeypatch.setattr(publish, 'RunLock', Recording)
     first = pdf(tmp_path / 'a' / '(사양서) Spec(261201).pdf', 'first')
-    second = pdf(tmp_path / 'b' / '(사양서) Spec(261202).pdf', 'second')
     publish.archive_and_publish(knowledge_folder=cfg.knowledge_folder, generated_pdfs=[first], file_date='261201')
-    publish.archive_and_publish(knowledge_folder=cfg.knowledge_folder, generated_pdfs=[second], file_date='261202',
-                                lock_dir=cfg.publish_lock_dir)
+    # 두 번째 배포는 수집 파이프라인(run)으로 설정의 잠금 위치를 넘긴다.
+    engine, pipeline_cfg, _ = pipeline_fixture(tmp_path, monkeypatch)
+    pipeline_cfg.knowledge_folder = cfg.knowledge_folder
+    pipeline_cfg.publish_lock_dir = cfg.publish_lock_dir
+    assert engine.run(pipeline_cfg)['status'] == 'SUCCESS'
     assert len(seen) == 2 and seen[0] == seen[1]
     assert seen[0].parent == tmp_path / 'output' / 'logs' / 'srs_crawler' / 'publish-locks'
 
@@ -1362,7 +1364,7 @@ class _FakeClock:
         return self.now
 
     def sleep(self, seconds):
-        self.now += self.step
+        self.now += self.step if self.step is not None else seconds
 
 
 def test_run_lock_does_not_acquire_after_deadline(tmp_path, monkeypatch):
@@ -1377,7 +1379,7 @@ def test_run_lock_does_not_acquire_after_deadline(tmp_path, monkeypatch):
     def freed_after_first(lock):
         attempts.append(clock.now)
         if len(attempts) == 1:
-            raise OSError(errno.EACCES, 'held by another run')
+            raise OSError(errno.EAGAIN if os.name != 'nt' else errno.EACCES, 'held by another run')
 
     monkeypatch.setattr(locks.RunLock, '_try_lock', freed_after_first)
     lock = locks.RunLock(tmp_path / 'run.lock', timeout=1.0)
@@ -1410,7 +1412,7 @@ def test_run_lock_closes_handle_on_interrupt(tmp_path, monkeypatch):
     monkeypatch.setattr(locks, 'time', SimpleNamespace(monotonic=lambda: 0.0, sleep=interrupted))
 
     def held(lock):
-        raise OSError(errno.EACCES, 'held by another run')
+        raise OSError(errno.EAGAIN if os.name != 'nt' else errno.EACCES, 'held by another run')
 
     monkeypatch.setattr(locks.RunLock, '_try_lock', held)
     lock = locks.RunLock(tmp_path / 'run.lock', timeout=10)
@@ -1418,3 +1420,56 @@ def test_run_lock_closes_handle_on_interrupt(tmp_path, monkeypatch):
         lock.__enter__()
     assert lock.handle is None
     (tmp_path / 'run.lock').unlink()
+
+
+@pytest.mark.parametrize('inside', ['knowledge', 'knowledge/.locks', 'parent'])
+def test_lock_dir_inside_or_above_knowledge_folder_is_rejected(tmp_path, inside):
+    """Validates: REQ-SYNC-003. 잠금 폴더를 지식 폴더 안이나 그 부모로 주면 파일을 만들기 전에 거부한다."""
+    publish = module('publish')
+    parent = tmp_path / 'parent'
+    live = parent / 'knowledge'
+    pdf(live / '(사양서) Spec(261130).pdf', 'old')
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    lock_dir = parent if inside == 'parent' else parent / inside
+    before = _tree(parent), sorted(p.name for p in parent.rglob('*'))
+    with pytest.raises(ValueError, match='잠금 폴더'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
+                                    lock_dir=lock_dir)
+    assert (_tree(parent), sorted(p.name for p in parent.rglob('*'))) == before
+
+
+def test_posix_lock_contention_excludes_eacces():
+    """Validates: REQ-SYNC-003. POSIX flock은 EAGAIN만 경합으로 보고 EACCES는 바로 실패한다."""
+    import errno
+    locks = module('run_lock')
+    posix = locks.contention_errors('posix')
+    assert errno.EAGAIN in posix and errno.EWOULDBLOCK in posix and errno.EACCES not in posix
+    assert locks.contention_errors('nt') == {errno.EACCES, errno.EDEADLK}
+
+
+@pytest.mark.parametrize('timeout', [float('nan'), float('inf'), -1])
+def test_run_lock_rejects_invalid_timeout(tmp_path, timeout):
+    locks = module('run_lock')
+    with pytest.raises(ValueError):
+        locks.RunLock(tmp_path / 'run.lock', timeout=timeout).__enter__()
+    assert not (tmp_path / 'run.lock').exists()
+
+
+def test_run_lock_retries_before_deadline_when_little_time_remains(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 남은 시간이 짧아도 기한 전에 한 번 더 시도한다."""
+    import errno
+    from types import SimpleNamespace
+    locks = module('run_lock')
+    clock = _FakeClock(step=None)
+    monkeypatch.setattr(locks, 'time', SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep))
+    attempts = []
+
+    def freed_after_first(lock):
+        attempts.append(clock.now)
+        if len(attempts) == 1:
+            raise OSError(errno.EAGAIN if os.name != 'nt' else errno.EACCES, 'held by another run')
+
+    monkeypatch.setattr(locks.RunLock, '_try_lock', freed_after_first)
+    with locks.RunLock(tmp_path / 'run.lock', timeout=0.08):
+        pass
+    assert len(attempts) == 2 and attempts[1] < 100.08

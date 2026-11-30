@@ -44,6 +44,14 @@ def _publish_lock_path(knowledge_folder: Path, lock_dir: Path) -> Path:
     return Path(lock_dir) / f'publish-{digest}.lock'
 
 
+def _check_lock_dir(lock_dir: Path, knowledge_folder: Path) -> None:
+    # 잠금 파일이 지식 폴더 안이나 그 부모에 생기면 지식 해시·목록에 섞인다.
+    lock = Path(os.path.normcase(str(Path(lock_dir).resolve())))
+    folder = Path(os.path.normcase(str(knowledge_folder)))
+    if lock == folder or folder in lock.parents or lock == folder.parent:
+        raise ValueError(f'배포 잠금 폴더는 지식 폴더 안이나 그 부모에 둘 수 없습니다: {lock_dir}')
+
+
 @contextmanager
 def _publish_lock(knowledge_folder: Path, lock_dir: Path, timeout: float):
     lock = RunLock(_publish_lock_path(knowledge_folder, lock_dir), timeout=timeout,
@@ -399,7 +407,9 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
             knowledge_folder = Path('\\\\' + name[8:])
         elif name.startswith('\\\\?\\'):
             knowledge_folder = Path(name[4:])
-    with _publish_lock(knowledge_folder, lock_dir if lock_dir is not None else _default_lock_dir(), lock_timeout):
+    lock_dir = lock_dir if lock_dir is not None else _default_lock_dir()
+    _check_lock_dir(lock_dir, knowledge_folder)
+    with _publish_lock(knowledge_folder, lock_dir, lock_timeout):
         knowledge_id = _path_identity(knowledge_folder)
         with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
             return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,

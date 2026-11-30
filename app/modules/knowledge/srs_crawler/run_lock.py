@@ -1,5 +1,6 @@
 """프로세스 종료 시 OS가 해제하는 파일 잠금. 잠금 파일은 남아도 재실행할 수 있다."""
 import errno
+import math
 import os
 import time
 from pathlib import Path
@@ -9,15 +10,20 @@ class LockHeldError(RuntimeError):
     pass
 
 
-# 다른 실행이 잠금을 잡고 있을 때 나는 오류만 기다린다. 그 밖의 오류는 바로 알린다.
-if os.name == 'nt':
-    CONTENTION_ERRORS = frozenset({errno.EACCES, errno.EDEADLK})
-else:
-    CONTENTION_ERRORS = frozenset({errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES})
+def contention_errors(os_name: str) -> frozenset:
+    """다른 실행이 잠금을 잡고 있을 때 나는 오류. 이 오류만 기다리고 그 밖의 오류는 바로 알린다."""
+    if os_name == 'nt':
+        return frozenset({errno.EACCES, errno.EDEADLK})  # msvcrt.locking
+    return frozenset({errno.EAGAIN, errno.EWOULDBLOCK})  # flock(LOCK_NB)
+
+
+CONTENTION_ERRORS = contention_errors(os.name)
 
 
 class RunLock:
     def __init__(self, path: Path, *, timeout: float = 0.0, message: str = 'SRS 수집이 이미 실행 중입니다.'):
+        if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0:
+            raise ValueError(f'잠금 대기 시간은 0 이상의 유한한 값이어야 합니다: {timeout!r}')
         self.path = path
         self.timeout = timeout
         self.message = message
@@ -43,7 +49,8 @@ class RunLock:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise LockHeldError(self.message) from exc
-                    time.sleep(min(0.1, remaining))
+                    # 남은 시간이 짧아도 기한 전에 한 번 더 시도하도록 남은 시간의 절반만 잔다.
+                    time.sleep(min(0.1, max(0.01, remaining / 2)))
                     # 기한이 지난 뒤에는 잠금이 풀렸어도 잡지 않는다.
                     if time.monotonic() >= deadline:
                         raise LockHeldError(self.message) from exc
