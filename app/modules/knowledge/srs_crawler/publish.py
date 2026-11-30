@@ -12,6 +12,8 @@ from collections.abc import Callable
 import fitz
 
 logger = logging.getLogger('srs_automation')
+# 교체한 이전 사양서는 제품 지식 폴더 안에 둔다. 지식 폴더의 부모(제품 상위 폴더)에는 쓰지 않는다.
+PREVIOUS_FOLDER = '_이전판'
 
 
 @dataclass
@@ -50,6 +52,9 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         raise ValueError('PDF 이름이 중복되었습니다.')
     expected = {p.name: inspect_pdf(p) for p in generated_pdfs}
     knowledge_folder.mkdir(parents=True, exist_ok=True)
+    if org_folder is not None and not Path(org_folder).resolve().is_relative_to(knowledge_folder.resolve()):
+        # 보관 위치를 지정해도 제품 지식 폴더 밖(예: 부모의 ORG)에는 쓰지 않는다.
+        raise ValueError('이전판 보관 폴더는 지식 폴더 안에 있어야 합니다.')
     # tempfile.mkdtemp(mode=0700)의 Windows ACL을 최종 파일로 옮기지 않는다.
     stage = knowledge_folder.parent / ('.srs-publish-' + uuid.uuid4().hex)
     stage.mkdir()
@@ -63,6 +68,8 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         raise ValueError('배포 폴더의 사양서 링크는 교체할 수 없습니다.')
     changed: list[Path] = []
     preserve = False
+    archive: Path | None = None
+    created_root: Path | None = None
     try:
         for p in generated_pdfs:
             shutil.copy2(p, incoming / p.name)
@@ -76,16 +83,22 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
             changed.append(dest)
             if inspect_pdf(dest) != expected[p.name]:
                 raise RuntimeError(f'최종 PDF가 원본과 다릅니다: {p.name}')
-        archive_root = org_folder or knowledge_folder.parent / 'ORG'
-        archive = archive_root / (file_date + '-' + uuid.uuid4().hex[:12])
-        archive.mkdir(parents=True)
-        for p in originals:
-            shutil.copy2(backup / p.name, archive / p.name)
+        if originals:
+            archive_root = org_folder or knowledge_folder / PREVIOUS_FOLDER
+            if not archive_root.exists():
+                created_root = archive_root
+            archive = archive_root / (file_date + '-' + uuid.uuid4().hex[:12])
+            archive.mkdir(parents=True)
+            for p in originals:
+                shutil.copy2(backup / p.name, archive / p.name)
+                if (archive / p.name).read_bytes() != (backup / p.name).read_bytes():
+                    raise RuntimeError(f'이전판 보관본이 원본과 다릅니다: {p.name}')
         for p in originals:
             if p.name not in expected:
                 p.unlink()
                 changed.append(p)
-        result = PublishResult(published=list(expected), retained=[p.name for p in originals], org_folder=str(archive))
+        result = PublishResult(published=list(expected), retained=[p.name for p in originals],
+                               org_folder=str(archive) if archive else None)
         if finalize:
             finalize(result)
         return result
@@ -104,6 +117,15 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         except BaseException as exc:
             preserve = True
             raise RuntimeError(f'배포 복구 실패. 복구 사본을 보존했습니다: {stage}') from exc
+        # 배포를 되돌렸으므로 이번 실행이 만든 보관본도 지운다. 기존 이전판은 건드리지 않는다.
+        # 정리에 실패해도 복구는 끝났으므로 경고만 남기고 원래 실패 원인을 그대로 알린다.
+        try:
+            if archive is not None and archive.exists():
+                shutil.rmtree(archive)
+            if created_root is not None and created_root.is_dir() and not any(created_root.iterdir()):
+                created_root.rmdir()
+        except OSError:
+            logger.warning('되돌린 배포의 이전판 보관 폴더를 지우지 못해 남깁니다: %s', archive)
         raise
     finally:
         if not preserve:

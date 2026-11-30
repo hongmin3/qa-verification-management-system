@@ -164,7 +164,7 @@ TC·매뉴얼·규칙 사본이 낡을 뿐이고, 그 시각은 `/knowledge` 화
 
 `--check`와 `--dry-run`은 설정을 확인하며 수집·배포하지 않는다. `--force`는 오늘 자료와 이미지도 다시 받는다. `--from-snapshot YYYY-MM-DD`는 저장된 그 날짜의 SRS를 PDF로 다시 만든다. `--no-publish`는 검사할 PDF만 만들고 지식 폴더·공개 완료본을 바꾸지 않는다.
 
-원본 SRS는 `data/srs_crawler/snapshots/`, 진행 중 산출물·실패 기록은 `output/srs_crawler/.runs/`, 완료 PDF는 `output/srs_crawler/YYYY-MM-DD/pdf/`에 남긴다. 성공 manifest·최종 PDF 해시를 확인한 날짜만 동기화한다. 배포 위치에서 읽기·페이지·해시 검사에 실패하면 이전 파일을 복구한다. 기존 사양서 보관본은 지식 폴더 옆 `ORG/`에 남기며 자동 삭제하지 않는다.
+원본 SRS는 `data/srs_crawler/snapshots/`, 진행 중 산출물·실패 기록은 `output/srs_crawler/.runs/`, 완료 PDF는 `output/srs_crawler/YYYY-MM-DD/pdf/`에 남긴다. 성공 manifest·최종 PDF 해시를 확인한 날짜만 동기화한다. 배포 위치에서 읽기·페이지·해시 검사에 실패하면 이전 파일을 복구한다. 교체한 기존 사양서는 지식 폴더 안 `_이전판/<배포 날짜 YYMMDD>-<임의 식별자 12자리>/`에 남기며 자동 삭제하지 않는다. 지식 폴더의 부모에는 보관 폴더를 만들지 않는다.
 
 PC 작업 전환 시 기존 작업 XML을 백업한다. 실제 수집·배포·서버 읽기를 확인한 뒤 옛 ALM 전체 예약을 이슈 Export 전용으로 바꾼다. 이슈 Export 자료는 별도 보관 자료로 남는다. 현재 QA 점검은 Polarion을 직접 읽으며 폐기된 단일 이슈 화면에서 Export 자료를 소비하지 않는다. SRS는 통합 수집기, 분석·메일은 QA Agent 점검 엔진이 맡는다. 최근 실행 결과와 로그인 조건 등 설치 상태는 `progress.md`를 확인한다.
 

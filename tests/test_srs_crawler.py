@@ -32,7 +32,8 @@ def test_publish_preserves_other_documents_and_verifies_final_files(tmp_path):
     assert (live / new.name).read_bytes() == new.read_bytes()
     assert not old.exists()
     assert manual.read_bytes() == before
-    assert list((tmp_path / 'ORG').rglob(old.name))
+    assert list((live / '_이전판').rglob(old.name))
+    assert not (tmp_path / 'ORG').exists()
 
 
 def test_invalid_pdf_never_replaces_previous_specification(tmp_path):
@@ -328,3 +329,169 @@ def test_collect_schedule_runs_after_10am_and_syncs_right_after():
     assert '-Action @($collectAction, $syncAction)' in script
     assert 'Disable-ScheduledTask -TaskName $oldSync.TaskName' in script
     assert "-At '11:00'" in script and '-Trigger $almTrigger' in script
+
+
+def _tree(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob('*') if p.is_file()}
+
+
+def _junction(link, target):
+    import os
+    import subprocess
+    if os.name != 'nt':
+        link.symlink_to(target, target_is_directory=True)
+    else:
+        subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', str(link), str(target)],
+                       check=True, stdout=subprocess.DEVNULL)
+
+
+@pytest.mark.parametrize('product, folder, legacy, current_name, previous_name', [
+    ('vxvue', 'VXvue 지식파일', 'vxvue', '(사양서) VXvue 사양서1(261201).pdf', '(사양서) VXvue 사양서1(261130).pdf'),
+    ('bellalun', 'Bellalun Viewer 지식파일', 'Bellalun Viewer',
+     '(사양서) Bellalun Viewer ALM 사양서 1.0.12(261201).pdf', '(사양서) Bellalun Viewer ALM 사양서 1.0.12(261130).pdf'),
+])
+def test_previous_versions_stay_in_product_folder_through_legacy_path(
+        tmp_path, product, folder, legacy, current_name, previous_name):
+    """Validates: REQ-SYNC-003. 이전판은 제품 지식 폴더 안에만 남고 상위 ORG를 만들지 않는다."""
+    publish = module('publish')
+    integrated = tmp_path / 'product-qa-automation' / 'products' / product
+    physical = integrated / folder
+    history = physical / '_이전판' / '2026-11-12'
+    pdf(history / '(사양서) 과거.pdf', 'history')
+    old = pdf(physical / previous_name, 'previous')
+    old_bytes = old.read_bytes()
+    manual = pdf(physical / '(매뉴얼) Manual.pdf', 'manual')
+    kept = _tree(history)
+    legacy_parent = tmp_path / legacy
+    legacy_parent.mkdir()
+    _junction(legacy_parent / folder, physical)
+    # 구 경로(정션)로 한 번, 통합 실물 경로로 한 번 게시한다. 두 번째는 같은 이름의 재게시다.
+    published = {}
+    for label, knowledge in (('legacy', legacy_parent / folder), ('physical', physical)):
+        new = pdf(tmp_path / 'source' / label / current_name, 'current ' + label)
+        published[label] = new.read_bytes()
+        result = publish.archive_and_publish(knowledge_folder=knowledge, generated_pdfs=[new], file_date='261201',
+                                             replace_pattern='(사양서)*.pdf')
+        assert result.published == [current_name]
+        assert Path(result.org_folder).resolve().parent == (physical / '_이전판').resolve()
+        assert (physical / current_name).read_bytes() == new.read_bytes()
+    archives = sorted(p for p in (physical / '_이전판').iterdir() if p.name.startswith('261201-'))
+    assert len(archives) == 2
+    assert [(a / previous_name).read_bytes() for a in archives if (a / previous_name).is_file()] == [old_bytes]
+    # 두 번째 게시가 첫 게시본을 보관하고 실물 경로에는 두 번째 게시본이 남는다.
+    assert [(a / current_name).read_bytes() for a in archives if (a / current_name).is_file()] == [published['legacy']]
+    assert (physical / current_name).read_bytes() == published['physical'] != published['legacy']
+    assert _tree(history) == kept
+    assert manual.is_file() and not old.exists()
+    for parent in (legacy_parent, integrated, tmp_path, integrated.parent):
+        assert not (parent / 'ORG').exists()
+        assert not list(parent.glob('.srs-publish-*'))
+
+
+def test_bellalun_profiles_share_previous_folder_without_touching_each_other(tmp_path):
+    """Validates: REQ-SYNC-003. 두 Bellalun 프로필은 자기 판만 교체하고 같은 _이전판에 보관한다."""
+    publish = module('publish')
+    live = tmp_path / 'Bellalun Viewer 지식파일'
+    stable = pdf(live / '(사양서) Bellalun Viewer ALM 사양서 1.0.12(261130).pdf', 'stable old')
+    target = pdf(live / '(사양서) Bellalun Viewer ALM 사양서 2.0.0 (목표 버전)(261130).pdf', 'target old')
+    target_bytes = target.read_bytes()
+    new = pdf(tmp_path / 'src' / '(사양서) Bellalun Viewer ALM 사양서 1.0.12(261201).pdf', 'stable new')
+    publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
+                                replace_pattern='(사양서) Bellalun Viewer ALM 사양서 1.0.12(*).pdf')
+    assert target.read_bytes() == target_bytes and not stable.exists()
+    newer = pdf(tmp_path / 'src2' / '(사양서) Bellalun Viewer ALM 사양서 2.0.0 (목표 버전)(261201).pdf', 'target new')
+    publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[newer], file_date='261201',
+                                replace_pattern='(사양서) Bellalun Viewer ALM 사양서 2.0.0 (목표 버전)(*).pdf')
+    archived = sorted(p.name for p in (live / '_이전판').rglob('*.pdf'))
+    assert archived == sorted([stable.name, target.name])
+    assert (live / new.name).is_file() and (live / newer.name).is_file()
+    assert not (tmp_path / 'ORG').exists()
+
+
+def test_archive_override_outside_knowledge_folder_is_rejected(tmp_path):
+    """Validates: REQ-SYNC-003. 보관 위치를 지정해도 지식 폴더 밖(부모의 ORG)에는 쓰지 않는다."""
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
+    with pytest.raises(ValueError, match='지식 폴더 안'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+                                    org_folder=tmp_path / 'ORG')
+    assert old.read_bytes() == before and not (live / new.name).exists()
+    assert not (tmp_path / 'ORG').exists() and not list(tmp_path.glob('.srs-publish-*'))
+    result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+                                         org_folder=live / '_이전판' / 'srs')
+    assert Path(result.org_folder).parent == live / '_이전판' / 'srs'
+
+
+def test_first_publish_creates_no_empty_previous_folder(tmp_path):
+    publish = module('publish')
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf')
+    result = publish.archive_and_publish(knowledge_folder=tmp_path / 'knowledge', generated_pdfs=[new], file_date='261013')
+    assert result.org_folder is None
+    assert not (tmp_path / 'knowledge' / '_이전판').exists()
+    assert not (tmp_path / 'ORG').exists()
+
+
+def test_failed_publication_removes_only_its_own_archive(tmp_path):
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    history = pdf(live / '_이전판' / '2026-11-12' / '(사양서) 과거.pdf', 'history')
+    old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
+    def fail_completion(result):
+        assert Path(result.org_folder).is_dir()
+        raise OSError('cannot publish complete output')
+    with pytest.raises(OSError):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_completion)
+    assert old.read_bytes() == before and not (live / new.name).exists()
+    assert [p.name for p in (live / '_이전판').iterdir()] == ['2026-11-12']
+    assert history.is_file()
+    fresh = tmp_path / 'fresh'
+    pdf(fresh / old.name, 'old')
+    with pytest.raises(OSError):
+        publish.archive_and_publish(knowledge_folder=fresh, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_completion)
+    assert not (fresh / '_이전판').exists()
+
+
+def test_archive_cleanup_failure_keeps_original_error(tmp_path, monkeypatch, caplog):
+    """Validates: REQ-SYNC-003. 보관 폴더 정리 실패가 원래 실패 원인을 가리지 않는다."""
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
+    rmtree = publish.shutil.rmtree
+    def locked(path, *args, **kwargs):
+        if Path(path).parent.name == '_이전판':
+            raise PermissionError('synthetic indexer lock')
+        return rmtree(path, *args, **kwargs)
+    monkeypatch.setattr(publish.shutil, 'rmtree', locked)
+    def fail_completion(result):
+        raise OSError('cannot publish complete output')
+    with caplog.at_level('WARNING', logger='srs_automation'), pytest.raises(OSError, match='cannot publish'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_completion)
+    assert old.read_bytes() == before and not (live / new.name).exists()
+    assert any('보관 폴더' in r.getMessage() for r in caplog.records)
+    assert not list(tmp_path.glob('.srs-publish-*'))
+
+
+def test_pipeline_rerun_keeps_previous_versions_inside_product_folder(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 수집·재사용·강제 재수집 동안 이전판을 제품 폴더 안에 쌓는다."""
+    engine, cfg, _ = pipeline_fixture(tmp_path, monkeypatch)
+    history = pdf(cfg.knowledge_folder / '_이전판' / '2026-11-12' / '(사양서) 과거.pdf', 'history')
+    kept = history.read_bytes()
+    first = engine.run(cfg)
+    assert first['status'] == 'SUCCESS'
+    assert engine.run(cfg)['reused'] is True
+    forced = engine.run(cfg, force=True)
+    archive = Path(forced['deployment']['org_folder'])
+    assert archive.parent == cfg.knowledge_folder / '_이전판'
+    assert sorted(p.name for p in archive.iterdir()) == sorted(f['name'] for f in first['files'])
+    assert history.read_bytes() == kept
+    assert not (tmp_path / 'ORG').exists()
