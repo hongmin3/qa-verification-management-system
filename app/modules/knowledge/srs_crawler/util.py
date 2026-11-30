@@ -8,6 +8,15 @@ from pathlib import Path
 # Polarion Work Item ID: 접두어-숫자. 자리수 제한을 두지 않는다 (VP-40 같은 2자리도 있음).
 SRS_ID_RE = re.compile(r"^[A-Za-z]+-\d+$")
 
+
+def validate_replace_pattern(pattern: str) -> str:
+    """교체 패턴은 지식 폴더 바로 안의 파일 이름만 고른다. 경로 구분자·하위 폴더·드라이브 표기를 거부한다."""
+    if (not isinstance(pattern, str) or not pattern.strip() or pattern in ('.', '..') or '**' in pattern
+            or any(ch in pattern for ch in '/\\:\0')):
+        raise ValueError(f'교체 패턴은 지식 폴더 바로 안의 파일 이름만 고를 수 있습니다: {pattern!r}')
+    return pattern
+
+
 _WINDOWS_FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 

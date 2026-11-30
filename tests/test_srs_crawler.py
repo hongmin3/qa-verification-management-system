@@ -722,6 +722,8 @@ def test_rollback_preserves_archive_swapped_immediately_before_cleanup(tmp_path,
                                     finalize=fail_completion)
     assert attempted
     assert old.read_bytes() == before
+    # 바꿔치기된 다른 폴더는 준비 폴더가 아니라 원래 공개 이름으로 돌아온다.
+    assert (archive / 'keep.pdf').read_bytes() == kept
     assert [p.read_bytes() for p in tmp_path.rglob('keep.pdf')] == [kept]
 
 
@@ -1038,3 +1040,189 @@ def test_profile_archive_boundary(tmp_path, monkeypatch, profile):
     assert _tree(archive) == first_pdfs
     assert history.read_bytes() == history_before
     assert not (legacy.parent / 'ORG').exists() and not (physical.parent / 'ORG').exists()
+
+
+def test_concurrent_publication_waits_until_previous_rollback_finishes(tmp_path):
+    """Validates: REQ-SYNC-003. 같은 지식 폴더의 다른 실행은 앞 실행의 완료·복구가 끝난 뒤 배포한다."""
+    import threading
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261130).pdf', 'old')
+    old_bytes = old.read_bytes()
+    first = pdf(tmp_path / 'a' / '(사양서) Spec(261201).pdf', 'first run')
+    second = pdf(tmp_path / 'b' / '(사양서) Spec(261201).pdf', 'second run')
+    second_bytes = second.read_bytes()
+    locks = tmp_path / 'locks'
+    outcome = {}
+
+    def other_run():
+        try:
+            outcome['result'] = publish.archive_and_publish(
+                knowledge_folder=live, generated_pdfs=[second], file_date='261201',
+                lock_dir=locks, lock_timeout=30)
+        except BaseException as exc:
+            outcome['error'] = exc
+
+    worker = threading.Thread(target=other_run)
+
+    def fail_after_other_run_starts(result):
+        worker.start()
+        worker.join(3)
+        raise OSError('finalize failed')
+
+    with pytest.raises(OSError, match='finalize failed'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[first], file_date='261201',
+                                    finalize=fail_after_other_run_starts, lock_dir=locks, lock_timeout=30)
+    worker.join(60)
+    assert 'error' not in outcome, outcome.get('error')
+    assert outcome['result'].published == [second.name]
+    assert (live / second.name).read_bytes() == second_bytes
+    assert [p.read_bytes() for p in (live / '_이전판').rglob('*.pdf')] == [old_bytes]
+    assert not old.exists()
+    assert not any(p.name.startswith('.srs-publish-') for p in tmp_path.iterdir())
+
+
+def test_publication_lock_timeout_leaves_knowledge_folder_untouched(tmp_path):
+    """Validates: REQ-SYNC-003. 잠금을 기다리다 시간이 지나면 지식 폴더를 건드리지 않고 실패한다."""
+    publish = module('publish')
+    live = tmp_path / 'Knowledge'
+    old = pdf(live / '(사양서) Spec(261130).pdf', 'old')
+    first = pdf(tmp_path / 'a' / '(사양서) Spec(261201).pdf', 'first run')
+    second = pdf(tmp_path / 'b' / '(사양서) Spec(261202).pdf', 'second run')
+    locks = tmp_path / 'locks'
+    seen = {}
+
+    def nested_run(result):
+        seen['tree'] = _tree(live)
+        # Windows는 대소문자만 다른 경로도 같은 폴더이므로 같은 잠금을 쓴다.
+        other_name = live.parent / ('knowledge' if os.name == 'nt' else 'Knowledge')
+        with pytest.raises(publish.PublishLockTimeout, match='배포'):
+            publish.archive_and_publish(knowledge_folder=other_name, generated_pdfs=[second], file_date='261202',
+                                        lock_dir=locks, lock_timeout=0.3)
+        seen['after'] = _tree(live)
+
+    publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[first], file_date='261201',
+                                finalize=nested_run, lock_dir=locks, lock_timeout=5)
+    assert seen['after'] == seen['tree']
+    assert not (live / second.name).exists() and not old.exists()
+    # 잠금 파일은 지식 폴더와 그 부모에 남지 않는다.
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['Knowledge', 'a', 'b', 'locks']
+    assert sorted(p.name for p in live.iterdir()) == ['(사양서) Spec(261201).pdf', '_이전판']
+
+
+@pytest.mark.parametrize('pattern', ['../(사양서)*.pdf', r'..\(사양서)*.pdf', '_이전판/*.pdf',
+                                     r'_이전판\*.pdf', '**/*.pdf', '**', 'C:*.pdf', '..', '.', ''])
+def test_replace_pattern_must_name_files_directly_inside_knowledge_folder(tmp_path, pattern):
+    """Validates: REQ-SYNC-003. 경로 구분자나 하위 폴더를 고르는 교체 패턴은 파일을 바꾸기 전에 거부한다."""
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261130).pdf', 'old')
+    history = pdf(live / '_이전판' / '(사양서) Kept.pdf', 'kept')
+    outside = pdf(tmp_path / '(사양서) Outside.pdf', 'outside')
+    before = _tree(tmp_path)
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    with pytest.raises(ValueError, match='교체 패턴'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
+                                    replace_pattern=pattern, lock_dir=tmp_path / 'locks')
+    after = _tree(tmp_path)
+    after.pop('source/' + new.name)
+    assert after == before
+    assert old.is_file() and history.is_file() and outside.is_file()
+    assert not (tmp_path / 'locks').exists()
+
+
+@pytest.mark.parametrize('filename', ['srs-crawler.yaml', 'srs-crawler-bellalun-1.0.12.yaml',
+                                      'srs-crawler-bellalun-2.0.0.yaml'])
+def test_configured_replace_patterns_are_valid(filename):
+    import yaml
+    publish = module('publish')
+    raw = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config' / filename).read_text(encoding='utf-8'))
+    publish.validate_replace_pattern(raw.get('publish_pattern', '(사양서)*.pdf'))
+
+
+def _profile_settings(tmp_path, monkeypatch, files):
+    from types import SimpleNamespace
+    config = module('config')
+    (tmp_path / 'config').mkdir()
+    for name, text in files.items():
+        (tmp_path / 'config' / name).write_text(text, encoding='utf-8')
+    settings = SimpleNamespace(root=tmp_path, get=lambda key, default: default,
+                               secrets=SimpleNamespace(polarion_host='https://alm.example', polarion_token='synthetic'))
+    monkeypatch.setattr(config, 'get_settings', lambda: settings)
+    monkeypatch.setattr(config, 'load_product_config', lambda slug: SimpleNamespace(
+        knowledge_source=SimpleNamespace(dir=str(tmp_path / 'knowledge'))))
+    return config
+
+
+def test_config_rejects_nested_replace_pattern(tmp_path, monkeypatch):
+    config = _profile_settings(tmp_path, monkeypatch, {
+        'srs-crawler-bad.yaml': 'projects:\n  - id: Demo\npublish_pattern: "_이전판/*.pdf"\n'})
+    with pytest.raises(config.ConfigError, match='publish_pattern'):
+        config.load_config(profile='bad')
+    assert not (tmp_path / 'knowledge').exists()
+
+
+def test_publication_lock_dir_is_shared_by_all_profiles(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 같은 지식 폴더에 배포하는 프로필은 같은 잠금 폴더를 쓴다."""
+    config = _profile_settings(tmp_path, monkeypatch, {
+        name: 'projects:\n  - id: Demo\n' for name in ('srs-crawler.yaml', 'srs-crawler-p1.yaml', 'srs-crawler-p2.yaml')})
+    dirs = {config.load_config(profile=p).publish_lock_dir for p in ('', 'p1', 'p2')}
+    assert dirs == {tmp_path / 'output' / 'logs' / 'srs_crawler' / 'publish-locks'}
+
+
+def test_extended_path_threshold_counts_utf16_units(tmp_path):
+    """Validates: REQ-SYNC-003. 보조 평면 문자는 Windows 경로 길이에서 두 칸으로 센다."""
+    publish = module('publish')
+    assert publish._windows_path_length('a' * 246 + '\U0001F600') == 248
+    assert publish._windows_path_length('가' * 10) == 10
+    if os.name != 'nt':
+        return
+    base = os.path.abspath(tmp_path)
+    name = 'k' * (247 - len(base) - 1 - 4) + '\U0001F600' * 4
+    path = Path(base) / name
+    assert len(str(path)) == 247 and publish._windows_path_length(str(path)) == 251
+    assert str(publish._filesystem_path(path)).startswith('\\\\?\\')
+    short = Path(base) / ('k' * (247 - len(base) - 1))
+    assert not str(publish._filesystem_path(short)).startswith('\\\\?\\')
+
+
+def test_rollback_preserves_swapped_archive_when_public_name_is_taken_again(tmp_path, monkeypatch, caplog):
+    """Validates: REQ-SYNC-003. 바뀐 보관 폴더를 되돌릴 이름이 이미 차 있으면 덮어쓰지 않고 준비 폴더에 남긴다."""
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    foreign = pdf(tmp_path / 'foreign' / 'keep.pdf', 'foreign')
+    kept = foreign.read_bytes()
+    archive = None
+    matches = publish._directory_matches
+    move = publish._publish_directory
+
+    def swap_after_identity_read(path, expected, **kwargs):
+        owned = matches(path, expected, **kwargs)
+        if path == archive and owned and not (tmp_path / 'displaced').exists():
+            archive.rename(tmp_path / 'displaced')
+            foreign.parent.rename(archive)
+        return owned
+
+    def occupy_before_restore(source, destination, parent_fd):
+        if source.name == 'discarded-archive':
+            pdf(destination / 'late.pdf', 'late')
+        return move(source, destination, parent_fd)
+
+    monkeypatch.setattr(publish, '_directory_matches', swap_after_identity_read)
+    monkeypatch.setattr(publish, '_publish_directory', occupy_before_restore)
+
+    def fail_completion(result):
+        nonlocal archive
+        archive = Path(result.org_folder)
+        raise OSError('finalize failed')
+
+    with caplog.at_level('WARNING', logger='srs_automation'), pytest.raises(OSError, match='finalize failed'):
+        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_completion)
+    assert old.read_bytes() == before
+    assert [p.name for p in archive.iterdir()] == ['late.pdf']
+    preserved = list(tmp_path.glob('.srs-publish-*/discarded-archive/keep.pdf'))
+    assert [p.read_bytes() for p in preserved] == [kept]
+    assert '보존' in caplog.text

@@ -6970,17 +6970,31 @@ python scripts/sync_vxvue_spec.py [--target-url http://<서버 주소>:24357] [-
    SRS가 한 문서에만 배정됐는지, 이전 대비 건수가 95% 이상인지, 모든 비어 있지 않은 문서의 PDF가 1페이지 이상인지 검사한다.
 4. 준비 폴더는 일반 디렉터리 생성으로 상위 폴더 권한을 상속한다. 기존 파일의 복구 사본을 준비한 후 새 PDF를 배포한다. 최종 경로에서 다시 읽어 페이지 수와 SHA-256이 원본과 같은지 확인한다.
 
+   배포 전에 지식 폴더의 배포 잠금을 얻는다. 잠금은 지식 폴더의 실물 경로마다 하나다. Windows에서는 대소문자만 다른 경로도 같은 잠금을 쓴다.
+
+   - 잠금 파일은 수집기 로그 폴더 `output/logs/srs_crawler/publish-locks/`에 둔다. 지식 폴더와 그 부모에는 잠금 파일을 만들지 않는다.
+   - 다른 실행이 같은 폴더에 배포 중이면 최대 5분 기다린다. 그래도 끝나지 않으면 지식 폴더를 건드리지 않고 실패로 끝낸다.
+   - 잠금은 완료본 공개(5단계)와 실패 복구가 끝날 때까지 유지한다.
+
+   이유: 두 Bellalun 프로필(1.0.12, 2.0.0)은 실행 잠금이 따로지만 같은 지식 폴더에 배포한다. 앞 실행의 복구가 뒤 실행이 올린 파일을 덮어쓰거나 지울 수 있다.
+
    교체한 이전 사양서는 그 제품의 지식 폴더 안 `_이전판/<배포 날짜 YYMMDD>-<임의 식별자 12자리>/`(예: `_이전판/261201-2d047ecbfc17/`)에 보관한다. 지식 폴더의 부모(제품 상위 폴더)에는 `ORG` 같은 보관 폴더를 만들지 않는다. 교체할 이전 파일이 없으면 보관 폴더를 만들지 않는다. 기존 `_이전판`의 하위 폴더는 바꾸지 않는다. 보관 위치는 따로 지정할 수 없다.
 
    > **예외** 배포를 되돌리다 실패하면 복구 사본을 담은 준비 폴더(`.srs-publish-*`)를 지식 폴더의 부모에 남긴다. 사람이 원인을 확인한 뒤 지운다.
 
    이유: 제품 지식 목록과 검색은 지식 폴더 안의 `_이전판`만 이전판으로 다룬다. 상위 `ORG`는 어느 제품 지식에도 들어가지 않는 복제본이 되어 통합 후 사용자가 직접 지웠다(2026-11-30).
-5. 실패하면 기존 파일을 복구하고 이번 실행이 만든 보관 폴더를 지운다. 보관 폴더를 지우지 못하면 경고를 남기고 원래 실패 원인을 그대로 알린다. 정상 배포 후에만 완료 manifest와 날짜별 PDF를 `output/srs_crawler/YYYY-MM-DD/`에 공개한다. 진행 중 산출물은 동기화 대상에 넣지 않는다.
+5. 실패하면 기존 파일을 복구하고 이번 실행이 만든 보관 폴더를 지운다. 보관 폴더를 지우지 못하면 경고를 남기고 원래 실패 원인을 그대로 알린다.
+
+   > **예외** 지우려고 옮긴 보관 폴더가 이번 실행의 것이 아니면(그 사이 다른 폴더로 바뀌었으면) 원래 이름으로 되돌린다. 그 이름에 이미 다른 폴더가 있으면 덮어쓰지 않고 준비 폴더(`.srs-publish-*`)에 남기며 경고한다.
+
+   정상 배포 후에만 완료 manifest와 날짜별 PDF를 `output/srs_crawler/YYYY-MM-DD/`에 공개한다. 진행 중 산출물은 동기화 대상에 넣지 않는다.
 6. 같은 작업의 두 번째 동작인 사양서 동기화(REQ-SYNC-001)와 지식 폴더 업로드(REQ-SYNC-002)가 완료본을 서버로 보낸다. 기존 문서 보관본은 자동 삭제하지 않는다.
 
 **결과** 실행 manifest는 수집·재사용 여부, 검증 항목, 파일별 페이지·크기·SHA-256, 배포 여부를 기록한다. CLI는 정상 완료 0, 실패·중복 실행 1, 설정 미비 2로 끝난다.
 
 **설정** `--check`는 설정·필요 라이브러리를 확인한다. `--dry-run`은 설정만 읽고 수집·배포하지 않는다. `--from-snapshot YYYY-MM-DD`는 이미 저장된 그 날짜의 자료로 PDF를 다시 만든다. `--no-publish`는 지식 폴더 배포와 완료본 공개를 모두 생략한다.
+
+프로필 설정의 교체 패턴(`publish_pattern`)은 지식 폴더 바로 안의 파일 이름만 고른다. 패턴에 `/`, `\`, `:`, `**`가 들어 있거나 패턴이 비었거나 `.`·`..`이면 설정 오류로 끝내고 파일을 바꾸지 않는다.
 
 **안 될 때** 이미지 실패·서식 단순화는 실행 manifest에 경고로 남긴다. 실행이 실패하면 오류 종류와 함께 오류 문구(파일 경로 포함)를 로그와 실행 manifest(`error_detail`)에 남긴다. 비밀 값이 들어 있을 수 있는 문구는 가린다. 수집·PDF·최종 배포 검증 실패는 성공으로 기록하지 않는다. 날짜 폴더가 있어도 완료 manifest가 없으면 동기화하지 않는다.
 
@@ -10080,6 +10094,8 @@ REQ-SYNC-003을 `tests/test_srs_crawler.py`와 `tests/srs_crawler/`의 합성 �
 
 최종 PDF 손상·잘못된 PDF·완료본 공개 실패 때 이전 파일을 복구하는지, 제한된 임시 폴더를 사용하지 않는지, OS 잠금과 강제 재수집·미배포 실행·부분 수집 기록이 맞는지 본다. 통합 worker로 HTML을 PDF로 만들고 본문을 읽는다.
 
+같은 지식 폴더에 두 실행이 겹치면 뒤 실행이 앞 실행의 복구가 끝난 뒤 배포하는지, 잠금 대기 시간이 지나면 지식 폴더를 건드리지 않는지, 모든 프로필이 같은 잠금 폴더를 쓰는지 본다. 복구 중 바뀐 보관 폴더를 원래 이름으로 되돌리거나 이름이 차 있으면 보존하는지, 경로를 고르는 교체 패턴을 거부하는지, 보조 평면 문자를 UTF-16 두 칸으로 세어 긴 경로를 판정하는지도 본다.
+
 실제 실행에서는 Polarion 예상 건수와 수집 건수, 생성본·최종 배포본의 페이지·해시를 대조하고 서버에서 내려받아 읽는다. 이 결과와 PC 작업 전환 상태는 `progress.md`에 기록한다.
 
 ### TEST-SYNC-002
@@ -10624,7 +10640,7 @@ Docker Compose 실행을 사람이 확인한다(REQ-HUBOPS-012).
 | REQ-DEPLOY-003 | `deploy/systemd/qa-verification.service` | TEST-DEPLOY-002 | implemented |
 | REQ-DEPLOY-004 | `deploy/nginx/qa-platform.conf` | TEST-DEPLOY-001: `tests/test_serve_bind.py` | implemented |
 | REQ-SYNC-001 | `app/modules/knowledge/vxvue_spec_sync.py`, `scripts/sync_vxvue_spec.py`, `config/products/vxvue.yaml` | TEST-SYNC-001: `tests/test_vxvue_spec_sync.py`, `tests/test_sync_vxvue_spec_cli.py`, `tests/test_knowledge_screens.py` | implemented |
-| REQ-SYNC-003 | `app/modules/knowledge/srs_crawler/pipeline.py`, `app/modules/knowledge/srs_crawler/publish.py`, `scripts/collect_srs_spec.py`, `config/srs-crawler.yaml`, `app/modules/knowledge/srs_crawler/problem_state.py`, `scripts/install_srs_schedule.ps1` | TEST-SYNC-003: `tests/test_srs_crawler.py`, `tests/srs_crawler/test_richtext.py`, `tests/srs_crawler/test_render_recovery.py`, `tests/srs_crawler/test_validate.py` | verified |
+| REQ-SYNC-003 | `app/modules/knowledge/srs_crawler/pipeline.py`, `app/modules/knowledge/srs_crawler/publish.py`, `app/modules/knowledge/srs_crawler/run_lock.py`, `app/modules/knowledge/srs_crawler/config.py`, `scripts/collect_srs_spec.py`, `config/srs-crawler.yaml`, `app/modules/knowledge/srs_crawler/problem_state.py`, `scripts/install_srs_schedule.ps1` | TEST-SYNC-003: `tests/test_srs_crawler.py`, `tests/srs_crawler/test_richtext.py`, `tests/srs_crawler/test_render_recovery.py`, `tests/srs_crawler/test_validate.py` | verified |
 | REQ-SYNC-002 | `app/core/knowledge_push.py`, `app/core/knowledge_upload.py`, `scripts/retry_product_knowledge.py`, `scripts/install_product_knowledge_schedule.ps1`, `scripts/run_scheduled_python.py`, `app/core/knowledge_retry.py` | TEST-SYNC-002: `tests/test_knowledge_upload.py`, `tests/test_knowledge_sync_integrity.py`, `tests/test_product_knowledge_retry.py`, `tests/test_product_knowledge_retry_script.py`, `tests/test_hidden_schedule.py` | verified |
 | REQ-SYNC-004 | `app/core/knowledge_push.py`, `app/modules/knowledge/router.py`, `app/core/knowledge_registry.py` | TEST-SYNC-004: `tests/test_knowledge_pull.py` | verified |
 | NFR-SEC-002 | `app/core/config.py`, `app/core/secrets_loader.py`, `app/core/notifier.py`, `scripts/deploy.ps1` | TEST-SEC-002: `tests/test_secrets_file.py` | implemented |

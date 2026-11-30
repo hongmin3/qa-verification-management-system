@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import sys
+import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -16,10 +17,38 @@ from collections.abc import Callable
 
 import fitz
 
+from .run_lock import LockHeldError, RunLock
+from .util import validate_replace_pattern
+
 logger = logging.getLogger('srs_automation')
 # 교체한 이전 사양서는 제품 지식 폴더 안에 둔다. 지식 폴더의 부모(제품 상위 폴더)에는 쓰지 않는다.
 PREVIOUS_FOLDER = '_이전판'
 WINDOWS_NAME_SURROGATE = 0x20000000
+# 같은 지식 폴더의 배포·완료·복구는 한 번에 하나만 한다. 잠금 파일은 지식 폴더와 그 부모에 두지 않는다.
+DEFAULT_LOCK_DIR = Path(tempfile.gettempdir()) / 'qa-srs-publish-locks'
+PUBLISH_LOCK_TIMEOUT_SECONDS = 300.0
+
+
+class PublishLockTimeout(LockHeldError):
+    pass
+
+
+@contextmanager
+def _publish_lock(knowledge_folder: Path, lock_dir: Path, timeout: float):
+    # Windows는 대소문자만 다른 경로가 같은 폴더다. 실물 경로를 기준으로 잠근다.
+    key = str(knowledge_folder).casefold() if os.name == 'nt' else str(knowledge_folder)
+    digest = hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+    lock = RunLock(Path(lock_dir) / f'publish-{digest}.lock', timeout=timeout,
+                   message=f'같은 지식 폴더에 다른 배포가 진행 중이라 {timeout:g}초 기다린 뒤 배포를 중단했습니다: '
+                           f'{knowledge_folder}')
+    try:
+        lock.__enter__()
+    except LockHeldError as exc:
+        raise PublishLockTimeout(str(exc)) from exc
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 @dataclass
@@ -94,11 +123,16 @@ def _staging_path(path: Path) -> Path:
     return Path('\\\\?\\' + name)
 
 
+def _windows_path_length(text: str) -> int:
+    # Windows path limits count UTF-16 code units; a supplementary-plane character takes two.
+    return len(text.encode('utf-16-le', 'surrogatepass')) // 2
+
+
 def _filesystem_path(path: Path) -> Path:
     if os.name != 'nt' or str(path).startswith('\\\\?\\'):
         return path
     normalized = Path(os.path.abspath(path))
-    return _staging_path(normalized) if len(str(normalized)) >= 248 else normalized
+    return _staging_path(normalized) if _windows_path_length(str(normalized)) >= 248 else normalized
 
 
 def _directory_matches(path: Path, expected: tuple[int, int], *, parent_fd: int | None = None) -> bool:
@@ -337,9 +371,12 @@ def _validate_archive_root(knowledge_folder: Path, knowledge_fd: int | None = No
 def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[Path],
                         file_date: str,
                         replace_pattern: str = '(사양서)*.pdf',
-                        finalize: Callable[[PublishResult], None] | None = None) -> PublishResult:
+                        finalize: Callable[[PublishResult], None] | None = None,
+                        lock_dir: Path | None = None,
+                        lock_timeout: float = PUBLISH_LOCK_TIMEOUT_SECONDS) -> PublishResult:
     if knowledge_folder is None or not generated_pdfs:
         raise ValueError('배포 폴더와 PDF가 필요합니다.')
+    validate_replace_pattern(replace_pattern)
     if len(file_date) != 6 or not file_date.isascii() or not file_date.isdecimal():
         raise ValueError('안전한 배포 날짜가 필요합니다.')
     names = [p.name.casefold() for p in generated_pdfs]
@@ -354,10 +391,11 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
             knowledge_folder = Path('\\\\' + name[8:])
         elif name.startswith('\\\\?\\'):
             knowledge_folder = Path(name[4:])
-    knowledge_id = _path_identity(knowledge_folder)
-    with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
-        return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,
-                        file_date, replace_pattern, finalize)
+    with _publish_lock(knowledge_folder, lock_dir or DEFAULT_LOCK_DIR, lock_timeout):
+        knowledge_id = _path_identity(knowledge_folder)
+        with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
+            return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,
+                            file_date, replace_pattern, finalize)
 
 
 def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,
@@ -475,8 +513,14 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
                 if cleanup_target == discarded:
                     # The public name was mutable. Only remove the captured directory if it is ours.
                     if not _directory_matches(discarded, archive_id):
-                        preserve = True
-                        logger.warning('이전판 보관 폴더가 교체되어 이동한 파일을 보존합니다: %s', discarded)
+                        # 옮겨 온 폴더는 다른 실행의 것이다. 원래 공개 이름이 비어 있을 때만 덮어쓰지 않고 되돌린다.
+                        try:
+                            with _guard_directory(archive_root, archive_root_id, parent_fd=knowledge_fd) as archive_fd:
+                                _publish_directory(discarded, archive, archive_fd)
+                            logger.warning('이전판 보관 폴더가 교체되어 옮긴 폴더를 원래 이름으로 되돌렸습니다: %s', archive)
+                        except OSError:
+                            preserve = True
+                            logger.warning('이전판 보관 폴더가 교체되어 이동한 파일을 보존합니다: %s', discarded)
                     else:
                         shutil.rmtree(discarded)
         except OSError as cleanup_error:
