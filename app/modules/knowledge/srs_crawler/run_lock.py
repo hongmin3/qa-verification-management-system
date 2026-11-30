@@ -21,11 +21,16 @@ CONTENTION_ERRORS = contention_errors(os.name)
 FINAL_ATTEMPT_SECONDS = 0.001
 
 
+def validate_timeout(timeout) -> float:
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout) or timeout < 0):
+        raise ValueError(f'잠금 대기 시간은 0 이상의 유한한 값이어야 합니다: {timeout!r}')
+    return timeout
+
+
 class RunLock:
     def __init__(self, path: Path, *, timeout: float = 0.0, message: str = 'SRS 수집이 이미 실행 중입니다.'):
-        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
-                or not math.isfinite(timeout) or timeout < 0):
-            raise ValueError(f'잠금 대기 시간은 0 이상의 유한한 값이어야 합니다: {timeout!r}')
+        validate_timeout(timeout)
         self.path = path
         self.timeout = timeout
         self.message = message

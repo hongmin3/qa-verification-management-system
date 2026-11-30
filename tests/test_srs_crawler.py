@@ -1203,7 +1203,8 @@ def test_extended_path_threshold_counts_utf16_units(tmp_path):
     assert not str(publish._filesystem_path(Path(below))).startswith('\\\\?\\')
 
 
-def test_rollback_preserves_swapped_archive_when_public_name_is_taken_again(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize('occupant', ['file', 'empty'])
+def test_rollback_preserves_swapped_archive_when_public_name_is_taken_again(tmp_path, monkeypatch, caplog, occupant):
     """Validates: REQ-SYNC-003. 바뀐 보관 폴더를 되돌릴 이름이 이미 차 있으면 덮어쓰지 않고 준비 폴더에 남긴다."""
     publish = module('publish')
     old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
@@ -1222,9 +1223,15 @@ def test_rollback_preserves_swapped_archive_when_public_name_is_taken_again(tmp_
             foreign.parent.rename(archive)
         return owned
 
+    late = {}
+
     def occupy_before_restore(source, destination, parent_fd):
         if source.name == 'discarded-archive':
-            pdf(destination / 'late.pdf', 'late')
+            if occupant == 'file':
+                pdf(destination / 'late.pdf', 'late')
+            else:
+                destination.mkdir()
+            late['id'] = publish._path_identity(destination)
         return move(source, destination, parent_fd)
 
     monkeypatch.setattr(publish, '_directory_matches', swap_after_identity_read)
@@ -1239,7 +1246,9 @@ def test_rollback_preserves_swapped_archive_when_public_name_is_taken_again(tmp_
         publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_completion)
     assert old.read_bytes() == before
-    assert [p.name for p in archive.iterdir()] == ['late.pdf']
+    # 나중에 생긴 폴더는 비어 있어도 덮어쓰지 않고 그대로 둔다.
+    assert publish._path_identity(archive) == late['id']
+    assert [p.name for p in archive.iterdir()] == (['late.pdf'] if occupant == 'file' else [])
     preserved = list(tmp_path.glob('.srs-publish-*/discarded-archive/keep.pdf'))
     assert [p.read_bytes() for p in preserved] == [kept]
     assert '보존' in caplog.text
@@ -1507,3 +1516,42 @@ def test_run_lock_never_sleeps_past_deadline(tmp_path, monkeypatch):
         locks.RunLock(tmp_path / 'run.lock', timeout=0.005).__enter__()
     assert all(t < 100.005 for t in attempts) and len(attempts) >= 2
     assert sum(slept) < 0.005
+
+
+@pytest.mark.parametrize('case', ['timeout', 'lock-inside'])
+def test_rejected_publication_does_not_create_missing_knowledge_folder(tmp_path, monkeypatch, project_lock_dir, case):
+    """Validates: REQ-SYNC-003. 잠금 대기 시간이나 잠금 위치로 거부되면 없던 지식 폴더를 만들지 않는다."""
+    live = tmp_path / 'new' / 'knowledge'
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    if case == 'timeout':
+        publish = module('publish')
+        options = {'lock_timeout': float('nan')}
+    else:
+        publish = _use_project_root(monkeypatch, project_lock_dir, live)
+        options = {}
+    with pytest.raises(ValueError):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201', **options)
+    assert not (tmp_path / 'new').exists() and not (tmp_path / 'locks').exists()
+
+
+def test_long_lock_file_path_uses_extended_prefix(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. Windows 긴 경로의 잠금 파일도 긴 경로 접두사로 연다."""
+    publish = module('publish')
+    lock_dir = tmp_path / ('L' * (250 - len(str(tmp_path))))
+    monkeypatch.setattr(publish, '_default_lock_dir', lambda: lock_dir)
+    seen = []
+
+    class Recording(publish.RunLock):
+        def __init__(self, path, **kwargs):
+            seen.append(path)
+            super().__init__(path, **kwargs)
+
+    monkeypatch.setattr(publish, 'RunLock', Recording)
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    publish.archive_and_publish(knowledge_folder=tmp_path / 'knowledge', generated_pdfs=[new], file_date='261201')
+    assert len(seen) == 1
+    if os.name != 'nt':
+        assert seen[0].parent == lock_dir and lock_dir.is_dir()
+        return
+    assert str(seen[0]).startswith('\\\\?\\')
+    assert Path('\\\\?\\' + str(lock_dir)).is_dir()

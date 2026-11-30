@@ -16,7 +16,7 @@ from collections.abc import Callable
 
 import fitz
 
-from .run_lock import LockHeldError, RunLock
+from .run_lock import LockHeldError, RunLock, validate_timeout
 from .util import publish_lock_dir, validate_replace_pattern
 
 logger = logging.getLogger('srs_automation')
@@ -41,7 +41,7 @@ def _publish_lock_path(knowledge_folder: Path, lock_dir: Path) -> Path:
     # Windows는 대소문자만 다른 경로가 같은 폴더다. normcase는 ß와 ss처럼 다른 이름을 합치지 않는다.
     key = os.path.normcase(str(knowledge_folder))
     digest = hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
-    return Path(lock_dir) / f'publish-{digest}.lock'
+    return _filesystem_path(Path(lock_dir) / f'publish-{digest}.lock')
 
 
 def _external_path(path: Path) -> Path:
@@ -405,15 +405,18 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
     if knowledge_folder is None or not generated_pdfs:
         raise ValueError('배포 폴더와 PDF가 필요합니다.')
     validate_replace_pattern(replace_pattern)
+    validate_timeout(lock_timeout)
     if len(file_date) != 6 or not file_date.isascii() or not file_date.isdecimal():
         raise ValueError('안전한 배포 날짜가 필요합니다.')
     names = [p.name.casefold() for p in generated_pdfs]
     if len(names) != len(set(names)):
         raise ValueError('PDF 이름이 중복되었습니다.')
     expected = {p.name: inspect_pdf(p) for p in generated_pdfs}
-    _filesystem_path(knowledge_folder).mkdir(parents=True, exist_ok=True)
-    knowledge_folder = _external_path(_filesystem_path(knowledge_folder).resolve(strict=True))
-    with _publish_lock(knowledge_folder, lock_timeout):
+    # 잠금 위치 검사와 잠금을 마친 뒤에만 없던 지식 폴더를 만든다.
+    requested = _external_path(_filesystem_path(knowledge_folder).resolve())
+    with _publish_lock(requested, lock_timeout):
+        _filesystem_path(knowledge_folder).mkdir(parents=True, exist_ok=True)
+        knowledge_folder = _external_path(_filesystem_path(knowledge_folder).resolve(strict=True))
         knowledge_id = _path_identity(knowledge_folder)
         with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
             return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,
