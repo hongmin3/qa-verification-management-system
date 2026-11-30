@@ -7,7 +7,6 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -18,14 +17,13 @@ from collections.abc import Callable
 import fitz
 
 from .run_lock import LockHeldError, RunLock
-from .util import validate_replace_pattern
+from .util import publish_lock_dir, validate_replace_pattern
 
 logger = logging.getLogger('srs_automation')
 # 교체한 이전 사양서는 제품 지식 폴더 안에 둔다. 지식 폴더의 부모(제품 상위 폴더)에는 쓰지 않는다.
 PREVIOUS_FOLDER = '_이전판'
 WINDOWS_NAME_SURROGATE = 0x20000000
 # 같은 지식 폴더의 배포·완료·복구는 한 번에 하나만 한다. 잠금 파일은 지식 폴더와 그 부모에 두지 않는다.
-DEFAULT_LOCK_DIR = Path(tempfile.gettempdir()) / 'qa-srs-publish-locks'
 PUBLISH_LOCK_TIMEOUT_SECONDS = 300.0
 
 
@@ -33,12 +31,22 @@ class PublishLockTimeout(LockHeldError):
     pass
 
 
+def _default_lock_dir() -> Path:
+    # 설정(load_config)과 같은 프로젝트 루트에서 호출 시점에 계산한다.
+    from app.core.config import get_settings
+    return publish_lock_dir(get_settings().root)
+
+
+def _publish_lock_path(knowledge_folder: Path, lock_dir: Path) -> Path:
+    # Windows는 대소문자만 다른 경로가 같은 폴더다. normcase는 ß와 ss처럼 다른 이름을 합치지 않는다.
+    key = os.path.normcase(str(knowledge_folder))
+    digest = hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+    return Path(lock_dir) / f'publish-{digest}.lock'
+
+
 @contextmanager
 def _publish_lock(knowledge_folder: Path, lock_dir: Path, timeout: float):
-    # Windows는 대소문자만 다른 경로가 같은 폴더다. 실물 경로를 기준으로 잠근다.
-    key = str(knowledge_folder).casefold() if os.name == 'nt' else str(knowledge_folder)
-    digest = hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
-    lock = RunLock(Path(lock_dir) / f'publish-{digest}.lock', timeout=timeout,
+    lock = RunLock(_publish_lock_path(knowledge_folder, lock_dir), timeout=timeout,
                    message=f'같은 지식 폴더에 다른 배포가 진행 중이라 {timeout:g}초 기다린 뒤 배포를 중단했습니다: '
                            f'{knowledge_folder}')
     try:
@@ -391,7 +399,7 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
             knowledge_folder = Path('\\\\' + name[8:])
         elif name.startswith('\\\\?\\'):
             knowledge_folder = Path(name[4:])
-    with _publish_lock(knowledge_folder, lock_dir or DEFAULT_LOCK_DIR, lock_timeout):
+    with _publish_lock(knowledge_folder, lock_dir if lock_dir is not None else _default_lock_dir(), lock_timeout):
         knowledge_id = _path_identity(knowledge_folder)
         with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
             return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,

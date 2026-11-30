@@ -28,7 +28,7 @@ def test_publish_preserves_other_documents_and_verifies_final_files(tmp_path):
     manual = pdf(live / '(매뉴얼) Manual.pdf', 'manual')
     before = manual.read_bytes()
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf')
-    result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013')
     assert result.published == [new.name]
     assert (live / new.name).read_bytes() == new.read_bytes()
     assert not old.exists()
@@ -44,7 +44,7 @@ def test_invalid_pdf_never_replaces_previous_specification(tmp_path):
     bad = tmp_path / 'source.pdf'
     bad.write_bytes(b'not a PDF')
     with pytest.raises((ValueError, RuntimeError)):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[bad], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[bad], file_date='261013')
     assert old.read_bytes() == before
 
 
@@ -62,7 +62,7 @@ def test_failed_final_readback_rolls_back_same_name_overwrite(tmp_path, monkeypa
             old.write_bytes(b'corrupt final destination')
     monkeypatch.setattr(publish, '_replace_file', corrupt_once)
     with pytest.raises((ValueError, RuntimeError)):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
     assert corrupted
     assert old.read_bytes() == before
 
@@ -74,7 +74,7 @@ def test_publish_does_not_use_restricted_tempfile_directory(tmp_path, monkeypatc
         raise AssertionError('tempfile directory grants only owner access')
     monkeypatch.setattr(tempfile, 'mkdtemp', restricted)
     new = pdf(tmp_path / 'source' / '(사양서) Spec.pdf')
-    publish.archive_and_publish(knowledge_folder=tmp_path / 'knowledge', generated_pdfs=[new], file_date='261013')
+    publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=tmp_path / 'knowledge', generated_pdfs=[new], file_date='261013')
     assert (tmp_path / 'knowledge' / new.name).read_bytes() == new.read_bytes()
 
 
@@ -118,7 +118,7 @@ def test_publication_failure_restores_knowledge_before_returning(tmp_path):
     def fail_completion(result):
         raise OSError('cannot publish complete output')
     with pytest.raises(OSError):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new],
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new],
                                     file_date='261013', finalize=fail_completion)
     assert old.read_bytes() == before
 
@@ -160,7 +160,8 @@ def pipeline_fixture(tmp_path, monkeypatch, fail_second=False):
         projects=[SimpleNamespace(id='Demo'), SimpleNamespace(id='Other')],
         known_problem_srs=[], pdf_timeout_seconds=10, min_expected_srs_ratio=.95, require_all_pdfs=True,
         vxvue_project_id='Demo', vxvue_groups=[SimpleNamespace(file_key='spec', display_name='Spec', modules=['01'])],
-        single_file_projects=[SimpleNamespace(project_id='Other', file_key='other', display_name='Other')])
+        single_file_projects=[SimpleNamespace(project_id='Other', file_key='other', display_name='Other')],
+        publish_lock_dir=tmp_path / 'locks')
     class Client:
         def __init__(self, *args): pass
         def __enter__(self): return self
@@ -286,7 +287,7 @@ def test_staging_cleanup_failure_does_not_turn_completed_deployment_into_failure
     def locked(path): raise PermissionError('synthetic antivirus lock')
     monkeypatch.setattr(publish.shutil, 'rmtree', locked)
     new = pdf(tmp_path / 'source' / '(사양서) Spec.pdf')
-    result = publish.archive_and_publish(knowledge_folder=tmp_path/'knowledge', generated_pdfs=[new], file_date='261013')
+    result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=tmp_path/'knowledge', generated_pdfs=[new], file_date='261013')
     assert result.published == [new.name]
     assert (tmp_path/'knowledge'/new.name).read_bytes() == new.read_bytes()
 
@@ -370,7 +371,7 @@ def test_archive_via_link(
     for label, knowledge in (('legacy', legacy_parent / folder), ('physical', physical)):
         new = pdf(tmp_path / 'source' / label / current_name, 'current ' + label)
         published[label] = new.read_bytes()
-        result = publish.archive_and_publish(knowledge_folder=knowledge, generated_pdfs=[new], file_date='261201',
+        result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=knowledge, generated_pdfs=[new], file_date='261201',
                                              replace_pattern='(사양서)*.pdf')
         assert result.published == [current_name]
         assert Path(result.org_folder).resolve().parent == (physical / '_이전판').resolve()
@@ -396,11 +397,11 @@ def test_bellalun_profiles_share_previous_folder_without_touching_each_other(tmp
     target = pdf(live / '(사양서) Bellalun Viewer ALM 사양서 2.0.0 (목표 버전)(261130).pdf', 'target old')
     target_bytes = target.read_bytes()
     new = pdf(tmp_path / 'src' / '(사양서) Bellalun Viewer ALM 사양서 1.0.12(261201).pdf', 'stable new')
-    publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
+    publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261201',
                                 replace_pattern='(사양서) Bellalun Viewer ALM 사양서 1.0.12(*).pdf')
     assert target.read_bytes() == target_bytes and not stable.exists()
     newer = pdf(tmp_path / 'src2' / '(사양서) Bellalun Viewer ALM 사양서 2.0.0 (목표 버전)(261201).pdf', 'target new')
-    publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[newer], file_date='261201',
+    publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[newer], file_date='261201',
                                 replace_pattern='(사양서) Bellalun Viewer ALM 사양서 2.0.0 (목표 버전)(*).pdf')
     archived = sorted(p.name for p in (live / '_이전판').rglob('*.pdf'))
     assert archived == sorted([stable.name, target.name])
@@ -416,7 +417,7 @@ def test_archive_location_cannot_be_redirected_outside_product_folder(tmp_path):
     before = old.read_bytes()
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
     with pytest.raises(TypeError):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013',
                                     org_folder=tmp_path / 'ORG')
     assert old.read_bytes() == before and not (live / new.name).exists()
     assert not (tmp_path / 'ORG').exists() and not list(tmp_path.glob('.srs-publish-*'))
@@ -425,7 +426,7 @@ def test_archive_location_cannot_be_redirected_outside_product_folder(tmp_path):
 def test_first_publish_creates_no_empty_previous_folder(tmp_path):
     publish = module('publish')
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf')
-    result = publish.archive_and_publish(knowledge_folder=tmp_path / 'knowledge', generated_pdfs=[new], file_date='261013')
+    result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=tmp_path / 'knowledge', generated_pdfs=[new], file_date='261013')
     assert result.org_folder is None
     assert not (tmp_path / 'knowledge' / '_이전판').exists()
     assert not (tmp_path / 'ORG').exists()
@@ -442,7 +443,7 @@ def test_failed_publication_removes_only_its_own_archive(tmp_path):
         assert Path(result.org_folder).is_dir()
         raise OSError('cannot publish complete output')
     with pytest.raises(OSError):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_completion)
     assert old.read_bytes() == before and not (live / new.name).exists()
     assert [p.name for p in (live / '_이전판').iterdir()] == ['2026-11-12']
@@ -450,7 +451,7 @@ def test_failed_publication_removes_only_its_own_archive(tmp_path):
     fresh = tmp_path / 'fresh'
     pdf(fresh / old.name, 'old')
     with pytest.raises(OSError):
-        publish.archive_and_publish(knowledge_folder=fresh, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=fresh, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_completion)
     assert not (fresh / '_이전판').exists()
 
@@ -471,7 +472,7 @@ def test_archive_cleanup_failure_keeps_original_error(tmp_path, monkeypatch, cap
     def fail_completion(result):
         raise OSError('cannot publish complete output')
     with caplog.at_level('WARNING', logger='srs_automation'), pytest.raises(OSError, match='cannot publish'):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_completion)
     assert old.read_bytes() == before and not (live / new.name).exists()
     assert any('보관 폴더' in r.getMessage() for r in caplog.records)
@@ -509,7 +510,7 @@ def test_archive_collision_preserves_existing_archive(tmp_path, monkeypatch):
     fixed_uuid = uuid.UUID('00000000-0000-0000-0000-000000000000')
     monkeypatch.setattr(publish.uuid, 'uuid4', lambda: fixed_uuid)
     with pytest.raises(FileExistsError):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013')
     assert old.read_bytes() == before
     assert not (live / new.name).exists()
     assert existing_file.read_bytes() == kept_bytes
@@ -527,7 +528,7 @@ def test_previous_folder_external_junction_is_rejected(tmp_path):
     _junction(live / '_이전판', outside)
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
     with pytest.raises(ValueError, match='이전판 보관 폴더 위치가 유효하지 않습니다'):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013')
     assert old.read_bytes() == before
     assert not (live / new.name).exists()
     assert not list(outside.iterdir())
@@ -553,7 +554,7 @@ def test_restore_failure_still_cleans_incomplete_archive_and_preserves_stage(tmp
         assert Path(result.org_folder).is_dir()
         raise OSError('finalize failed')
     with pytest.raises(RuntimeError, match='배포 복구 실패'):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_finalize)
     preserved = list(tmp_path.glob('.srs-publish-*'))
     assert len(preserved) == 1
@@ -579,7 +580,7 @@ def test_rollback_skips_archive_cleanup_when_directory_identity_changes(tmp_path
         _junction(archive, foreign)
         raise OSError('finalize failed after swap')
     with caplog.at_level('WARNING', logger='srs_automation'), pytest.raises(OSError, match='finalize failed'):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013',
                                     finalize=swap_archive_and_fail)
     assert old.read_bytes() == before
     assert foreign_file.read_bytes() == foreign_bytes
@@ -623,7 +624,7 @@ def test_rollback_restores_physical_knowledge_after_legacy_junction_changes(tmp_
         raise OSError('finalize failed')
 
     with pytest.raises(OSError, match='finalize failed'):
-        publish.archive_and_publish(knowledge_folder=legacy, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=legacy, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_after_retarget)
     assert old.read_bytes() == before
     assert other.read_bytes() == other_before
@@ -655,7 +656,7 @@ def test_archive_swapped_right_after_publication_is_never_owned(tmp_path, monkey
         raise OSError('finalize failed')
 
     with pytest.raises((OSError, RuntimeError)):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
                                     finalize=cannot_finalize)
     assert old.read_bytes() == before
     assert any(p.read_bytes() == kept for p in root.rglob('keep.pdf'))
@@ -685,7 +686,7 @@ def test_archive_parent_cannot_be_retargeted_during_windows_publication(tmp_path
         return rename(path, destination)
 
     monkeypatch.setattr(Path, 'rename', retarget_before_rename)
-    result = publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+    result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
     assert attempted
     assert not list(outside.iterdir())
     assert Path(result.org_folder).parent.resolve() == root
@@ -718,7 +719,7 @@ def test_rollback_preserves_archive_swapped_immediately_before_cleanup(tmp_path,
         raise OSError('finalize failed')
 
     with pytest.raises(OSError, match='finalize failed'):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_completion)
     assert attempted
     assert old.read_bytes() == before
@@ -744,7 +745,7 @@ def test_atomic_archive_move_preserves_late_empty_name_collision(tmp_path, monke
     monkeypatch.setattr(publish, '_publish_directory', create_collision)
 
     with pytest.raises(FileExistsError):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
     assert old.read_bytes() == before
     assert len(collision) == 1
     existing, identity = collision.popitem()
@@ -778,7 +779,7 @@ def test_cleanup_guard_mismatch_preserves_original_failure(tmp_path, monkeypatch
         raise OSError('original failure')
 
     with pytest.raises(OSError, match='original failure'):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_completion)
     assert old.read_bytes() == before
     assert (old.parent / '_이전판' / 'replacement' / 'keep.pdf').exists()
@@ -792,7 +793,7 @@ def test_archive_stamp_is_a_six_digit_filename_component(tmp_path, stamp):
     before = old.read_bytes()
     new = pdf(tmp_path / 'source' / old.name, 'new')
     with pytest.raises(ValueError, match='배포 날짜'):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date=stamp)
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date=stamp)
     assert old.read_bytes() == before
     assert not (old.parent / '_이전판').exists() and not (tmp_path / 'ORG').exists()
 
@@ -836,7 +837,7 @@ def test_posix_folder_swap_does_not_write_to_replacement(tmp_path, monkeypatch):
 
     monkeypatch.setattr(publish, '_replace_file', swap_at_publish)
     with pytest.raises((RuntimeError, OSError), match='폴더가 바뀌었습니다'):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013')
     assert (moved / old.name).read_bytes() == before
     assert (live / old.name).read_bytes() == foreign_before
     assert not (moved / '_이전판').exists() and not (live / '_이전판').exists()
@@ -856,11 +857,11 @@ def test_case_only_publish_and_restore(tmp_path, abort):
 
     if abort:
         with pytest.raises(OSError, match='synthetic finalize failure'):
-            publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013', finalize=fail)
+            publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013', finalize=fail)
         assert [p.name for p in live.iterdir()] == [old.name]
         assert old.read_bytes() == before
     else:
-        result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+        result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013')
         assert (live / new.name).read_bytes() == new.read_bytes()
         assert (Path(result.org_folder) / old.name).read_bytes() == before
         assert [p.name for p in live.glob('*.pdf')] == [new.name]
@@ -878,7 +879,7 @@ def test_broken_link_at_generated_name_is_rejected(tmp_path):
     _junction(link, target)
     target.rmdir()
     with pytest.raises(ValueError, match='사양서 링크'):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013')
     assert os.path.lexists(link) and not target.exists()
 
 
@@ -896,7 +897,7 @@ def test_readonly_input_does_not_block_rollback(tmp_path):
     new.chmod(stat.S_IREAD)
     try:
         with pytest.raises(OSError, match='synthetic finalize failure'):
-            publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013', finalize=fail)
+            publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=live, generated_pdfs=[new], file_date='261013', finalize=fail)
         assert not list(live.iterdir())
         assert not list(tmp_path.glob('.srs-publish-*'))
         assert not new.stat().st_mode & stat.S_IWRITE
@@ -922,7 +923,7 @@ def test_original_replaced_with_junction_before_copy_is_rejected(tmp_path, monke
 
     monkeypatch.setattr(publish, '_windows_handle', swap_at_open)
     with pytest.raises(ValueError, match='사양서 링크'):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
     assert displaced.read_bytes() == before and outside.is_file()
     assert not (old.parent / '_이전판').exists() and not list(tmp_path.glob('.srs-publish-*'))
 
@@ -960,7 +961,7 @@ def test_long_path_archive_keeps_external_path_format(tmp_path, parent_segment):
     if parent_segment:
         directory = live.parent / ('x' * 190) / '..' / live.name
         source = new.parent / ('x' * 190) / '..' / new.name
-    result = publish.archive_and_publish(knowledge_folder=directory, generated_pdfs=[source], file_date='261013')
+    result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=directory, generated_pdfs=[source], file_date='261013')
     archive = Path(result.org_folder)
     assert len(str(archive)) > 260 and archive.parent == live / '_이전판'
     assert not str(archive).startswith('\\\\?\\')
@@ -991,7 +992,7 @@ def test_windows_filter_tag_reopens_the_same_regular_file(tmp_path, monkeypatch)
 
     monkeypatch.setattr(publish, '_windows_handle', capture)
     monkeypatch.setattr(publish, '_windows_file_info', tagged)
-    result = publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+    result = publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
     assert opened == [False, True]
     assert (Path(result.org_folder) / old.name).read_bytes() == expected
 
@@ -1042,7 +1043,7 @@ def test_profile_archive_boundary(tmp_path, monkeypatch, profile):
     assert not (legacy.parent / 'ORG').exists() and not (physical.parent / 'ORG').exists()
 
 
-def test_concurrent_publication_waits_until_previous_rollback_finishes(tmp_path):
+def test_concurrent_publication_waits_until_previous_rollback_finishes(tmp_path, monkeypatch):
     """Validates: REQ-SYNC-003. 같은 지식 폴더의 다른 실행은 앞 실행의 완료·복구가 끝난 뒤 배포한다."""
     import threading
     publish = module('publish')
@@ -1054,6 +1055,18 @@ def test_concurrent_publication_waits_until_previous_rollback_finishes(tmp_path)
     second_bytes = second.read_bytes()
     locks = tmp_path / 'locks'
     outcome = {}
+    contended = threading.Event()
+    try_lock = module('run_lock').RunLock._try_lock
+
+    def observe_contention(lock):
+        try:
+            return try_lock(lock)
+        except OSError:
+            if threading.current_thread() is worker:
+                contended.set()
+            raise
+
+    monkeypatch.setattr(module('run_lock').RunLock, '_try_lock', observe_contention)
 
     def other_run():
         try:
@@ -1067,13 +1080,16 @@ def test_concurrent_publication_waits_until_previous_rollback_finishes(tmp_path)
 
     def fail_after_other_run_starts(result):
         worker.start()
-        worker.join(3)
+        # 뒤 실행이 실제로 잠금에 막힌 것을 확인한 뒤에 복구를 시작한다.
+        if not contended.wait(20):
+            outcome['no_contention'] = True
         raise OSError('finalize failed')
 
     with pytest.raises(OSError, match='finalize failed'):
         publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[first], file_date='261201',
                                     finalize=fail_after_other_run_starts, lock_dir=locks, lock_timeout=30)
     worker.join(60)
+    assert 'no_contention' not in outcome
     assert 'error' not in outcome, outcome.get('error')
     assert outcome['result'].published == [second.name]
     assert (live / second.name).read_bytes() == second_bytes
@@ -1175,15 +1191,15 @@ def test_extended_path_threshold_counts_utf16_units(tmp_path):
     publish = module('publish')
     assert publish._windows_path_length('a' * 246 + '\U0001F600') == 248
     assert publish._windows_path_length('가' * 10) == 10
+    # 'C:\\' 3칸 + 일반 문자 + 보조 평면 문자(UTF-16 2칸)로 정확히 247칸과 248칸을 만든다.
+    below = 'C:\\' + 'k' * 240 + '\U0001F600' * 2
+    at = 'C:\\' + 'k' * 239 + '\U0001F600' * 3
+    assert publish._windows_path_length(below) == 247 and publish._windows_path_length(at) == 248
+    assert len(at) == 245  # 코드 포인트로 세면 경계 아래다.
     if os.name != 'nt':
         return
-    base = os.path.abspath(tmp_path)
-    name = 'k' * (247 - len(base) - 1 - 4) + '\U0001F600' * 4
-    path = Path(base) / name
-    assert len(str(path)) == 247 and publish._windows_path_length(str(path)) == 251
-    assert str(publish._filesystem_path(path)).startswith('\\\\?\\')
-    short = Path(base) / ('k' * (247 - len(base) - 1))
-    assert not str(publish._filesystem_path(short)).startswith('\\\\?\\')
+    assert str(publish._filesystem_path(Path(at))).startswith('\\\\?\\')
+    assert not str(publish._filesystem_path(Path(below))).startswith('\\\\?\\')
 
 
 def test_rollback_preserves_swapped_archive_when_public_name_is_taken_again(tmp_path, monkeypatch, caplog):
@@ -1219,10 +1235,82 @@ def test_rollback_preserves_swapped_archive_when_public_name_is_taken_again(tmp_
         raise OSError('finalize failed')
 
     with caplog.at_level('WARNING', logger='srs_automation'), pytest.raises(OSError, match='finalize failed'):
-        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
+        publish.archive_and_publish(lock_dir=tmp_path / 'locks', knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013',
                                     finalize=fail_completion)
     assert old.read_bytes() == before
     assert [p.name for p in archive.iterdir()] == ['late.pdf']
     preserved = list(tmp_path.glob('.srs-publish-*/discarded-archive/keep.pdf'))
     assert [p.read_bytes() for p in preserved] == [kept]
     assert '보존' in caplog.text
+
+
+def test_direct_and_pipeline_publication_use_the_same_lock_file(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. lock_dir 없이 부른 배포와 설정 경로로 부른 배포가 같은 잠금 파일을 쓴다."""
+    import app.core.config as core_config
+    publish = module('publish')
+    config = _profile_settings(tmp_path, monkeypatch, {'srs-crawler.yaml': 'projects:\n  - id: Demo\n'})
+    monkeypatch.setattr(core_config, 'get_settings', config.get_settings)
+    cfg = config.load_config()
+    seen = []
+
+    class Recording(publish.RunLock):
+        def __init__(self, path, **kwargs):
+            seen.append(path)
+            super().__init__(path, **kwargs)
+
+    monkeypatch.setattr(publish, 'RunLock', Recording)
+    first = pdf(tmp_path / 'a' / '(사양서) Spec(261201).pdf', 'first')
+    second = pdf(tmp_path / 'b' / '(사양서) Spec(261202).pdf', 'second')
+    publish.archive_and_publish(knowledge_folder=cfg.knowledge_folder, generated_pdfs=[first], file_date='261201')
+    publish.archive_and_publish(knowledge_folder=cfg.knowledge_folder, generated_pdfs=[second], file_date='261202',
+                                lock_dir=cfg.publish_lock_dir)
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert seen[0].parent == tmp_path / 'output' / 'logs' / 'srs_crawler' / 'publish-locks'
+
+
+def test_publish_lock_key_does_not_fold_distinct_names(tmp_path):
+    """Validates: REQ-SYNC-003. 잠금 기준은 Windows 대소문자만 무시하고 ß와 ss 같은 다른 이름은 구분한다."""
+    publish = module('publish')
+    locks = tmp_path / 'locks'
+    sharp = publish._publish_lock_path(Path('C:/QA/Straße'), locks)
+    double = publish._publish_lock_path(Path('C:/QA/Strasse'), locks)
+    assert sharp != double
+    upper = publish._publish_lock_path(Path('C:/QA/STRASSE'), locks)
+    assert (upper == double) is (os.name == 'nt')
+
+
+def test_run_lock_fails_fast_on_non_contention_error(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 잠금 경합이 아닌 오류는 기다리지 않고 원래 오류로 실패한다."""
+    import errno
+    import time
+    locks = module('run_lock')
+    if os.name == 'nt':
+        import msvcrt as native
+        name = 'locking'
+    else:
+        import fcntl as native
+        name = 'flock'
+
+    def broken(*args):
+        raise OSError(errno.EIO, 'synthetic device error')
+
+    monkeypatch.setattr(native, name, broken)
+    lock = locks.RunLock(tmp_path / 'run.lock', timeout=5)
+    started = time.monotonic()
+    with pytest.raises(OSError) as info:
+        lock.__enter__()
+    assert info.value.errno == errno.EIO
+    assert time.monotonic() - started < 1
+    assert lock.handle is None
+
+
+def test_run_lock_waits_on_contention_then_reports_lock_held(tmp_path):
+    """Validates: REQ-SYNC-003. 다른 실행이 잡은 잠금은 정한 시간만 기다린 뒤 잠금 오류로 끝낸다."""
+    import time
+    locks = module('run_lock')
+    path = tmp_path / 'run.lock'
+    with locks.RunLock(path):
+        started = time.monotonic()
+        with pytest.raises(locks.LockHeldError):
+            locks.RunLock(path, timeout=0.3).__enter__()
+        assert time.monotonic() - started >= 0.25

@@ -173,10 +173,9 @@ def run(config, snapshot_date: str | None = None, force: bool = False, publish: 
                         previous.replace(public)
                     raise
             publish_options = {'replace_pattern': config.publish_pattern} if profile_hash else {}
-            if getattr(config, 'publish_lock_dir', None) is not None:
-                publish_options['lock_dir'] = config.publish_lock_dir
             archive_and_publish(knowledge_folder=config.knowledge_folder, generated_pdfs=[p.path for p in pdfs],
-                                file_date=stamp, finalize=finalize, **publish_options)
+                                file_date=stamp, finalize=finalize, lock_dir=config.publish_lock_dir,
+                                **publish_options)
             logger.info('SRS 수집·PDF 배포 완료: %d건 / PDF %d개', len(records), len(pdfs))
             return result
         except Exception as exc:

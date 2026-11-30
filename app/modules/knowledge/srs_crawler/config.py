@@ -6,7 +6,7 @@ from typing import Any
 import yaml
 from app.core.config import get_settings
 from app.core.product_config import load_product_config
-from .util import validate_replace_pattern
+from .util import publish_lock_dir, validate_replace_pattern
 
 @dataclass
 class ProjectSpec:
@@ -111,7 +111,7 @@ def load_config(root: Path | None = None, *, profile: str = '') -> Config:
         pdf_timeout_seconds=int(render.get('pdf_timeout_seconds', 300)), raw=raw,
         collection_scope=raw.get('collection_scope', ''), publish_pattern=publish_pattern,
         # 프로필이 달라도 같은 지식 폴더에 배포하므로 모든 프로필이 같은 잠금 폴더를 쓴다.
-        publish_lock_dir=root / 'output/logs/srs_crawler' / 'publish-locks',
+        publish_lock_dir=publish_lock_dir(root),
     )
 
 

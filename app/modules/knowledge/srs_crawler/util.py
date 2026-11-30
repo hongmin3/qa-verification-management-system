@@ -9,6 +9,11 @@ from pathlib import Path
 SRS_ID_RE = re.compile(r"^[A-Za-z]+-\d+$")
 
 
+def publish_lock_dir(root: Path) -> Path:
+    """지식 폴더 배포 잠금 위치. 모든 프로필과 직접 호출이 프로젝트의 같은 폴더를 쓴다."""
+    return Path(root) / 'output' / 'logs' / 'srs_crawler' / 'publish-locks'
+
+
 def validate_replace_pattern(pattern: str) -> str:
     """교체 패턴은 지식 폴더 바로 안의 파일 이름만 고른다. 경로 구분자·하위 폴더·드라이브 표기를 거부한다."""
     if (not isinstance(pattern, str) or not pattern.strip() or pattern in ('.', '..') or '**' in pattern
