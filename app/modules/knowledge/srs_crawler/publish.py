@@ -19,6 +19,7 @@ import fitz
 logger = logging.getLogger('srs_automation')
 # 교체한 이전 사양서는 제품 지식 폴더 안에 둔다. 지식 폴더의 부모(제품 상위 폴더)에는 쓰지 않는다.
 PREVIOUS_FOLDER = '_이전판'
+WINDOWS_NAME_SURROGATE = 0x20000000
 
 
 @dataclass
@@ -65,7 +66,7 @@ def _same_file_bytes(a: Path, b: Path, chunk_size: int = 1024 * 1024, *, parent_
 
 def _is_redirect(info: os.stat_result) -> bool:
     # The Windows name-surrogate bit identifies links and junctions, not cloud placeholders.
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & WINDOWS_NAME_SURROGATE)
 
 
 def _lstat(path: Path, parent_fd: int | None = None) -> os.stat_result:
@@ -102,31 +103,61 @@ def _directory_matches(path: Path, expected: tuple[int, int], *, parent_fd: int 
             and (info.st_dev, info.st_ino) == expected)
 
 
+def _windows_handle(path: Path, access: int, share: int):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+    handle = kernel.CreateFileW(str(_staging_path(path)), access, share, None, 3, 0x02200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return kernel, handle
+
+
+def _open_windows_original(path: Path):
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class AttributeTag(ctypes.Structure):
+        _fields_ = [('attributes', wintypes.DWORD), ('tag', wintypes.DWORD)]
+
+    kernel, handle = _windows_handle(path, 0x80000000, 1)  # GENERIC_READ, FILE_SHARE_READ
+    try:
+        info = AttributeTag()
+        get_info = kernel.GetFileInformationByHandleEx
+        get_info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+        get_info.restype = wintypes.BOOL
+        if not get_info(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):  # FileAttributeTagInfo
+            raise ctypes.WinError(ctypes.get_last_error())
+        if info.tag & WINDOWS_NAME_SURROGATE:
+            raise ValueError(f'배포 폴더의 사양서 링크는 교체할 수 없습니다: {path}')
+        if info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
+            raise ValueError(f'일반 파일만 사양서로 교체할 수 있습니다: {path}')
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        kernel.CloseHandle(handle)
+        raise
+    return os.fdopen(fd, 'rb')
+
+
 @contextmanager
 def _guard_directory(path: Path, expected: tuple[int, int], *, parent_fd: int | None = None):
     if os.name == 'nt':
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        open_directory = kernel32.CreateFileW
-        open_directory.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-        open_directory.restype = wintypes.HANDLE
-        close_handle = kernel32.CloseHandle
-        close_handle.argtypes = (wintypes.HANDLE,)
-        close_handle.restype = wintypes.BOOL
-        # FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING,
-        # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT. Deny rename/delete.
-        handle = open_directory(str(path), 1, 3, None, 3, 0x02200000, None)
-        if handle == ctypes.c_void_p(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
+        # FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE. Deny rename/delete.
+        kernel, handle = _windows_handle(path, 1, 3)
         try:
             if not _directory_matches(path, expected):
                 raise OSError(f'배포 폴더가 바뀌었습니다: {path}')
             yield None
         finally:
-            close_handle(handle)
+            kernel.CloseHandle(handle)
     else:
         fd = os.open(path if parent_fd is None else path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
                      dir_fd=parent_fd)
@@ -178,23 +209,84 @@ def _unlink_file(path: Path, parent_fd: int | None) -> None:
         os.unlink(path.name, dir_fd=parent_fd)
 
 
-def _original_paths(folder: Path, expected: dict, pattern: str, parent_fd: int | None) -> list[Path]:
-    if parent_fd is None:
-        return sorted(set(folder.glob(pattern)) | {folder / name for name in expected if (folder / name).exists()})
-    return sorted(folder / name for name in os.listdir(parent_fd) if name in expected or fnmatchcase(name, pattern))
+def _remove_created_root(root: Path, identity: tuple[int, int], stage: Path, parent_fd: int | None) -> bool:
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+
+        # Request DELETE but deny other handles the right to rename/delete the directory.
+        kernel, handle = _windows_handle(root, 0x10001, 3)  # DELETE | FILE_LIST_DIRECTORY
+        try:
+            if not _directory_matches(root, identity):
+                raise OSError(f'이전판 폴더가 바뀌었습니다: {root}')
+            dispose = kernel.SetFileInformationByHandle
+            dispose.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+            dispose.restype = wintypes.BOOL
+            delete = ctypes.c_ubyte(1)
+            if not dispose(handle, 4, ctypes.byref(delete), ctypes.sizeof(delete)):  # FileDispositionInfo
+                error = ctypes.get_last_error()
+                if error != 145:  # ERROR_DIR_NOT_EMPTY: another run has published a batch.
+                    raise ctypes.WinError(error)
+        finally:
+            kernel.CloseHandle(handle)
+        return True
+
+    discarded = stage / 'discarded-root'
+    with _guard_directory(root, identity, parent_fd=parent_fd) as fd:
+        if os.listdir(fd):
+            return True
+        os.rename(root.name, discarded, src_dir_fd=parent_fd)
+    if _directory_matches(discarded, identity):
+        try:
+            discarded.rmdir()
+            return True
+        except OSError:
+            pass
+    # The public name changed or another publisher added a file. Restore without replacing a new root.
+    try:
+        _publish_directory(discarded, root, parent_fd)
+        return True
+    except OSError:
+        logger.warning('이전판 폴더를 복구 경로에 보존합니다: %s', discarded)
+        return False
+
+
+def _original_paths(folder: Path, expected: dict, pattern: str, parent_fd: int | None):
+    entries = os.listdir(folder if parent_fd is None else parent_fd)
+    if os.name == 'nt':
+        archives = {p.name for p in folder.glob(pattern)}
+    else:
+        archives = {name for name in entries if fnmatchcase(name, pattern)}
+    overwritten = {}
+    for name in expected:
+        if name in entries:
+            overwritten[name] = name
+            continue
+        try:
+            identity = _path_identity(folder / name, parent_fd)
+        except FileNotFoundError:
+            continue
+        # A case-insensitive lookup can reach a file whose actual name differs.
+        overwritten[name] = next((entry for entry in entries if entry.casefold() == name.casefold()
+                                  and _path_identity(folder / entry, parent_fd) == identity), name)
+    return [folder / name for name in sorted(archives | set(overwritten.values()))], overwritten
+
+
+def _copy_writable(source: Path, destination: Path) -> None:
+    shutil.copy2(source, destination)
+    if os.name == 'nt':
+        destination.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
 def _copy_original(source: Path, backup: Path, parent_fd: int | None) -> None:
-    if parent_fd is None:
-        shutil.copy2(source, backup)
-        return
-    with _open_pdf(source, parent_fd) as original:
+    stream = _open_windows_original(source) if os.name == 'nt' else _open_pdf(source, parent_fd)
+    with stream as original:
         info = os.fstat(original.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f'일반 파일만 사양서로 교체할 수 있습니다: {source}')
         with backup.open('xb') as out:
             shutil.copyfileobj(original, out)
-    backup.chmod(stat.S_IMODE(info.st_mode))
+    backup.chmod(stat.S_IREAD | stat.S_IWRITE if os.name == 'nt' else stat.S_IMODE(info.st_mode))
     os.utime(backup, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
@@ -242,7 +334,7 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
     incoming, backup = stage / 'incoming', stage / 'originals'
     incoming.mkdir()
     backup.mkdir()
-    changed: list[Path] = []
+    changed: list[tuple[Path, str | None]] = []
     preserve = False
     archive: Path | None = None
     archive_id: tuple[int, int] | None = None
@@ -250,11 +342,11 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
     archive_root = knowledge_folder / PREVIOUS_FOLDER
     archive_root_id: tuple[int, int] | None = None
     try:
-        originals = _original_paths(knowledge_folder, expected, replace_pattern, knowledge_fd)
+        originals, overwritten = _original_paths(knowledge_folder, expected, replace_pattern, knowledge_fd)
         if any(_is_redirect(_lstat(p, knowledge_fd)) for p in originals):
             raise ValueError('배포 폴더의 사양서 링크는 교체할 수 없습니다.')
         for p in generated_pdfs:
-            shutil.copy2(p, incoming / p.name)
+            _copy_writable(p, incoming / p.name)
             if inspect_pdf(incoming / p.name) != expected[p.name]:
                 raise RuntimeError('준비한 PDF가 원본과 다릅니다.')
         for p in originals:
@@ -264,7 +356,7 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
         for p in generated_pdfs:
             dest = knowledge_folder / p.name
             _replace_file(incoming / p.name, dest, knowledge_fd)
-            changed.append(dest)
+            changed.append((dest, overwritten.get(p.name)))
             if inspect_pdf(dest, parent_fd=knowledge_fd) != expected[p.name]:
                 raise RuntimeError(f'최종 PDF가 원본과 다릅니다: {p.name}')
         if originals:
@@ -272,7 +364,7 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
             staged_archive = stage / 'archive'
             staged_archive.mkdir()
             for p in originals:
-                shutil.copy2(backup / p.name, staged_archive / p.name)
+                _copy_writable(backup / p.name, staged_archive / p.name)
                 if not _same_file_bytes(staged_archive / p.name, backup / p.name):
                     raise RuntimeError(f'이전판 보관본이 원본과 다릅니다: {p.name}')
             try:
@@ -295,10 +387,11 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
                 if (not _directory_matches(archive_root, archive_root_id)
                         or not _directory_matches(archive, archive_id, parent_fd=archive_fd)):
                     raise RuntimeError(f'공개한 이전판 보관 폴더가 바뀌었습니다: {archive}')
+        replaced_names = set(overwritten.values())
         for p in originals:
-            if p.name not in expected:
+            if p.name not in replaced_names:
                 _unlink_file(p, knowledge_fd)
-                changed.append(p)
+                changed.append((p, p.name))
         if not _directory_matches(knowledge_folder, knowledge_id):
             raise OSError(f'배포 폴더가 바뀌었습니다: {knowledge_folder}')
         result = PublishResult(published=list(expected), retained=[p.name for p in originals],
@@ -311,13 +404,14 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
         try:
             if knowledge_fd is None and not _directory_matches(knowledge_folder, knowledge_id):
                 raise RuntimeError(f'배포 폴더가 바뀌었습니다: {knowledge_folder}')
-            for dest in reversed(changed):
-                saved = backup / dest.name
-                if saved.exists():
+            for dest, old_name in reversed(changed):
+                if old_name is not None:
+                    saved = backup / old_name
+                    original = knowledge_folder / old_name
                     restore = stage / 'restore.pdf'
-                    shutil.copy2(saved, restore)
-                    _replace_file(restore, dest, knowledge_fd)
-                    if not _same_file_bytes(dest, saved, parent_fd=knowledge_fd):
+                    _copy_writable(saved, restore)
+                    _replace_file(restore, original, knowledge_fd)
+                    if not _same_file_bytes(original, saved, parent_fd=knowledge_fd):
                         raise RuntimeError('복구한 파일이 이전 파일과 다릅니다.')
                 else:
                     try:
@@ -354,13 +448,8 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
             logger.warning('되돌린 배포의 이전판 보관 폴더를 정리하지 못했습니다: %s', cleanup_error.filename or cleanup_target)
         if created_root_id is not None:
             try:
-                with _guard_directory(archive_root, created_root_id, parent_fd=knowledge_fd) as archive_fd:
-                    empty = not any(archive_root.iterdir()) if archive_fd is None else not os.listdir(archive_fd)
-                if empty and _directory_matches(archive_root, created_root_id, parent_fd=knowledge_fd):
-                    if knowledge_fd is None:
-                        archive_root.rmdir()
-                    else:
-                        os.rmdir(archive_root.name, dir_fd=knowledge_fd)
+                if not _remove_created_root(archive_root, created_root_id, stage, knowledge_fd):
+                    preserve = True
             except OSError as cleanup_error:
                 logger.warning('이번 실행이 만든 이전판 폴더를 정리하지 못했습니다: %s', cleanup_error.filename or archive_root)
         if restore_error is not None:

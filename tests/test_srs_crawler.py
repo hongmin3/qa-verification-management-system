@@ -840,6 +840,110 @@ def test_posix_folder_swap_does_not_write_to_replacement(tmp_path, monkeypatch):
     assert not (moved / '_이전판').exists() and not (live / '_이전판').exists()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 파일명 대소문자 경합')
+@pytest.mark.parametrize('abort', [False, True])
+def test_case_only_publish_and_restore(tmp_path, abort):
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / '(사양서) Spec.pdf', 'new')
+
+    def fail(_):
+        raise OSError('synthetic finalize failure')
+
+    if abort:
+        with pytest.raises(OSError, match='synthetic finalize failure'):
+            publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013', finalize=fail)
+        assert [p.name for p in live.iterdir()] == [old.name]
+        assert old.read_bytes() == before
+    else:
+        result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+        assert (live / new.name).read_bytes() == new.read_bytes()
+        assert (Path(result.org_folder) / old.name).read_bytes() == before
+
+
+def test_broken_link_at_generated_name_is_rejected(tmp_path):
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    target = tmp_path / 'former-target'
+    live.mkdir()
+    target.mkdir()
+    new = pdf(tmp_path / 'source' / 'other.pdf', 'new')
+    link = live / new.name
+    _junction(link, target)
+    target.rmdir()
+    with pytest.raises(ValueError, match='사양서 링크'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    assert os.path.lexists(link) and not target.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 읽기 전용 파일 속성')
+def test_readonly_input_does_not_block_rollback(tmp_path):
+    import stat
+
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    new = pdf(tmp_path / 'source' / '(사양서) Spec.pdf', 'new')
+
+    def fail(_):
+        raise OSError('synthetic finalize failure')
+
+    new.chmod(stat.S_IREAD)
+    try:
+        with pytest.raises(OSError, match='synthetic finalize failure'):
+            publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013', finalize=fail)
+        assert not list(live.iterdir())
+        assert not list(tmp_path.glob('.srs-publish-*'))
+        assert not new.stat().st_mode & stat.S_IWRITE
+    finally:
+        new.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 원본 핸들의 리파스 태그 검사')
+def test_original_replaced_with_junction_before_copy_is_rejected(tmp_path, monkeypatch):
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) Spec.pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    outside = pdf(tmp_path / 'outside' / 'keep.pdf', 'outside')
+    displaced = tmp_path / 'displaced.pdf'
+    open_handle = publish._windows_handle
+
+    def swap_at_open(path, access, share):
+        if path == old and access == 0x80000000:
+            old.rename(displaced)
+            _junction(old, outside.parent)
+        return open_handle(path, access, share)
+
+    monkeypatch.setattr(publish, '_windows_handle', swap_at_open)
+    with pytest.raises(ValueError, match='사양서 링크'):
+        publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+    assert displaced.read_bytes() == before and outside.is_file()
+    assert not (old.parent / '_이전판').exists() and not list(tmp_path.glob('.srs-publish-*'))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 핸들로 소유한 디렉터리만 삭제')
+def test_created_root_replaced_before_delete_is_preserved(tmp_path, monkeypatch):
+    publish = module('publish')
+    root = tmp_path / '_이전판'
+    root.mkdir()
+    identity = publish._path_identity(root)
+    outside = pdf(tmp_path / 'outside' / 'keep.pdf', 'outside')
+    open_handle = publish._windows_handle
+
+    def swap_at_open(path, access, share):
+        if path == root:
+            root.rename(tmp_path / 'displaced')
+            _junction(root, outside.parent)
+        return open_handle(path, access, share)
+
+    monkeypatch.setattr(publish, '_windows_handle', swap_at_open)
+    with pytest.raises(OSError, match='폴더가 바뀌었습니다'):
+        publish._remove_created_root(root, identity, tmp_path / 'stage', None)
+    assert os.path.lexists(root) and outside.is_file()
+
+
 @pytest.mark.parametrize('profile', ['', 'bellalun-1.0.12', 'bellalun-2.0.0'])
 def test_profile_archive_boundary(tmp_path, monkeypatch, profile):
     from types import SimpleNamespace
