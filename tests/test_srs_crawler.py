@@ -492,3 +492,84 @@ def test_pipeline_rerun_keeps_previous_versions_inside_product_folder(tmp_path, 
     assert sorted(p.name for p in archive.iterdir()) == sorted(f['name'] for f in first['files'])
     assert history.read_bytes() == kept
     assert not (tmp_path / 'ORG').exists()
+
+
+def test_archive_collision_preserves_existing_archive(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 보관 폴더 이름이 겹쳐 실패해도 기존 보관 폴더를 지우지 않는다."""
+    import uuid
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    before = old.read_bytes()
+    existing_dir = live / '_이전판' / '261013-000000000000'
+    existing_file = pdf(existing_dir / '(사양서) Kept(261011).pdf', 'kept')
+    kept_bytes = existing_file.read_bytes()
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
+    fixed_uuid = uuid.UUID('00000000-0000-0000-0000-000000000000')
+    monkeypatch.setattr(publish.uuid, 'uuid4', lambda: fixed_uuid)
+    with pytest.raises(FileExistsError):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    assert old.read_bytes() == before
+    assert not (live / new.name).exists()
+    assert existing_file.read_bytes() == kept_bytes
+    assert not list(tmp_path.glob('.srs-publish-*'))
+
+
+def test_previous_folder_external_junction_is_rejected(tmp_path):
+    """Validates: REQ-SYNC-003. _이전판이 외부 경로 정션이면 파일 교체 전에 배포를 중단한다."""
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    before = old.read_bytes()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    _junction(live / '_이전판', outside)
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
+    with pytest.raises(ValueError, match='링크'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    assert old.read_bytes() == before
+    assert not (live / new.name).exists()
+    assert not list(outside.iterdir())
+    assert not list(tmp_path.glob('.srs-publish-*'))
+
+
+def test_restore_failure_still_cleans_incomplete_archive_and_preserves_stage(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 배포 복구가 실패해도 이번 실행이 만든 미완성 보관 폴더는 정리하고 준비 폴더를 보존한다."""
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    history = pdf(live / '_이전판' / '2026-11-12' / '(사양서) 과거.pdf', 'history')
+    kept_history = history.read_bytes()
+    new = pdf(tmp_path / 'source' / old.name, 'new')
+    real_copy2 = publish.shutil.copy2
+    def fail_archive_and_restore(src, dst, *args, **kwargs):
+        src_path, dst_path = Path(src), Path(dst)
+        if dst_path.parent.parent.name == '_이전판':
+            raise OSError('archive copy failed')
+        if dst_path.name == 'restore.pdf':
+            raise OSError('restore copy failed')
+        return real_copy2(src, dst, *args, **kwargs)
+    monkeypatch.setattr(publish.shutil, 'copy2', fail_archive_and_restore)
+    with pytest.raises(RuntimeError, match='배포 복구 실패'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    assert list(tmp_path.glob('.srs-publish-*'))
+    assert [p.name for p in (live / '_이전판').iterdir()] == ['2026-11-12']
+    assert history.read_bytes() == kept_history
+
+
+def test_same_file_bytes_compares_in_chunks(tmp_path):
+    """Validates: REQ-SYNC-003. 청크 단위 바이트 비교가 크기·내용 차이를 정확히 구분한다."""
+    publish = module('publish')
+    a = tmp_path / 'a.bin'
+    b = tmp_path / 'b.bin'
+    c = tmp_path / 'c.bin'
+    d = tmp_path / 'd.bin'
+    payload = b'0123456789' * 25
+    a.write_bytes(payload)
+    b.write_bytes(payload)
+    c.write_bytes(payload[:-1] + b'X')
+    d.write_bytes(payload + b'!')
+    for chunk_size in (1, 7, 64, 1024):
+        assert publish._same_file_bytes(a, b, chunk_size=chunk_size) is True
+        assert publish._same_file_bytes(a, c, chunk_size=chunk_size) is False
+        assert publish._same_file_bytes(a, d, chunk_size=chunk_size) is False
