@@ -408,21 +408,18 @@ def test_bellalun_profiles_share_previous_folder_without_touching_each_other(tmp
     assert not (tmp_path / 'ORG').exists()
 
 
-def test_archive_override_outside_knowledge_folder_is_rejected(tmp_path):
-    """Validates: REQ-SYNC-003. 보관 위치를 지정해도 지식 폴더 밖(부모의 ORG)에는 쓰지 않는다."""
+def test_archive_location_cannot_be_redirected_outside_product_folder(tmp_path):
+    """Validates: REQ-SYNC-003. 보관 위치를 따로 지정하는 인자가 없어 부모의 ORG로 보낼 수 없다."""
     publish = module('publish')
     live = tmp_path / 'knowledge'
     old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
     before = old.read_bytes()
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
-    with pytest.raises(ValueError, match='지식 폴더 안'):
+    with pytest.raises(TypeError):
         publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
                                     org_folder=tmp_path / 'ORG')
     assert old.read_bytes() == before and not (live / new.name).exists()
     assert not (tmp_path / 'ORG').exists() and not list(tmp_path.glob('.srs-publish-*'))
-    result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
-                                         org_folder=live / '_이전판' / 'srs')
-    assert Path(result.org_folder).parent == live / '_이전판' / 'srs'
 
 
 def test_first_publish_creates_no_empty_previous_folder(tmp_path):

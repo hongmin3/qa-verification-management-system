@@ -40,7 +40,7 @@ def inspect_pdf(path: Path) -> dict:
 
 
 def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[Path],
-                        file_date: str, org_folder: Path | None = None,
+                        file_date: str,
                         replace_pattern: str = '(사양서)*.pdf',
                         finalize: Callable[[PublishResult], None] | None = None) -> PublishResult:
     if knowledge_folder is None or not generated_pdfs:
@@ -52,9 +52,6 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         raise ValueError('PDF 이름이 중복되었습니다.')
     expected = {p.name: inspect_pdf(p) for p in generated_pdfs}
     knowledge_folder.mkdir(parents=True, exist_ok=True)
-    if org_folder is not None and not Path(org_folder).resolve().is_relative_to(knowledge_folder.resolve()):
-        # 보관 위치를 지정해도 제품 지식 폴더 밖(예: 부모의 ORG)에는 쓰지 않는다.
-        raise ValueError('이전판 보관 폴더는 지식 폴더 안에 있어야 합니다.')
     # tempfile.mkdtemp(mode=0700)의 Windows ACL을 최종 파일로 옮기지 않는다.
     stage = knowledge_folder.parent / ('.srs-publish-' + uuid.uuid4().hex)
     stage.mkdir()
@@ -84,7 +81,8 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
             if inspect_pdf(dest) != expected[p.name]:
                 raise RuntimeError(f'최종 PDF가 원본과 다릅니다: {p.name}')
         if originals:
-            archive_root = org_folder or knowledge_folder / PREVIOUS_FOLDER
+            # 보관 위치는 지정할 수 없다. 지식 폴더 밖(예: 부모의 ORG)에 쓰는 경로를 남기지 않는다.
+            archive_root = knowledge_folder / PREVIOUS_FOLDER
             if not archive_root.exists():
                 created_root = archive_root
             archive = archive_root / (file_date + '-' + uuid.uuid4().hex[:12])
@@ -124,8 +122,8 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
                 shutil.rmtree(archive)
             if created_root is not None and created_root.is_dir() and not any(created_root.iterdir()):
                 created_root.rmdir()
-        except OSError:
-            logger.warning('되돌린 배포의 이전판 보관 폴더를 지우지 못해 남깁니다: %s', archive)
+        except OSError as cleanup_error:
+            logger.warning('되돌린 배포의 이전판 보관 폴더를 지우지 못해 남깁니다: %s', cleanup_error.filename or archive)
         raise
     finally:
         if not preserve:
