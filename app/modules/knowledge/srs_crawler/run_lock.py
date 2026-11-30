@@ -26,28 +26,32 @@ class RunLock:
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.handle = self.path.open('a+b')
-        self.handle.seek(0, 2)
-        if self.handle.tell() == 0:
-            self.handle.write(b'0')
-            self.handle.flush()
-        self.handle.seek(0)
-        deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                self._try_lock()
-                return self
-            except OSError as exc:
-                if exc.errno not in CONTENTION_ERRORS:
-                    self.handle.close()
-                    self.handle = None
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining > 0:
+        try:
+            self.handle.seek(0, 2)
+            if self.handle.tell() == 0:
+                self.handle.write(b'0')
+                self.handle.flush()
+            self.handle.seek(0)
+            deadline = time.monotonic() + self.timeout
+            while True:
+                try:
+                    self._try_lock()
+                    return self
+                except OSError as exc:
+                    if exc.errno not in CONTENTION_ERRORS:
+                        raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise LockHeldError(self.message) from exc
                     time.sleep(min(0.1, remaining))
-                    continue
-                self.handle.close()
-                self.handle = None
-                raise LockHeldError(self.message) from exc
+                    # 기한이 지난 뒤에는 잠금이 풀렸어도 잡지 않는다.
+                    if time.monotonic() >= deadline:
+                        raise LockHeldError(self.message) from exc
+        except BaseException:
+            # 중단·쓰기 오류 등 어떤 실패에도 잠금 파일 핸들을 남기지 않는다.
+            self.handle.close()
+            self.handle = None
+            raise
 
     def _try_lock(self):
         if os.name == 'nt':

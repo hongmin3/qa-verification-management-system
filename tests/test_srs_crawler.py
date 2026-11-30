@@ -161,7 +161,7 @@ def pipeline_fixture(tmp_path, monkeypatch, fail_second=False):
         known_problem_srs=[], pdf_timeout_seconds=10, min_expected_srs_ratio=.95, require_all_pdfs=True,
         vxvue_project_id='Demo', vxvue_groups=[SimpleNamespace(file_key='spec', display_name='Spec', modules=['01'])],
         single_file_projects=[SimpleNamespace(project_id='Other', file_key='other', display_name='Other')],
-        publish_lock_dir=tmp_path / 'locks')
+        publish_lock_dir=tmp_path / 'locks', publish_pattern='(사양서)*.pdf')
     class Client:
         def __init__(self, *args): pass
         def __enter__(self): return self
@@ -1314,3 +1314,107 @@ def test_run_lock_waits_on_contention_then_reports_lock_held(tmp_path):
         with pytest.raises(locks.LockHeldError):
             locks.RunLock(path, timeout=0.3).__enter__()
         assert time.monotonic() - started >= 0.25
+
+
+def test_publish_lock_dir_ignores_config_read_root(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 설정을 어느 루트에서 읽어도 배포 잠금 위치는 프로젝트 루트 하나로 정한다."""
+    import app.core.config as core_config
+    publish = module('publish')
+    project = tmp_path / 'project'
+    project.mkdir()
+    config = _profile_settings(project, monkeypatch, {'srs-crawler.yaml': 'projects:\n  - id: Demo\n'})
+    monkeypatch.setattr(core_config, 'get_settings', config.get_settings)
+    other = tmp_path / 'other'
+    (other / 'config').mkdir(parents=True)
+    (other / 'config' / 'srs-crawler.yaml').write_text('projects:\n  - id: Demo\n', encoding='utf-8')
+    dirs = {config.load_config().publish_lock_dir, config.load_config(root=other).publish_lock_dir,
+            publish._default_lock_dir()}
+    assert dirs == {project / 'output' / 'logs' / 'srs_crawler' / 'publish-locks'}
+
+
+def test_default_profile_uses_configured_publish_pattern(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 기본 프로필도 설정한 교체 패턴으로만 이전 사양서를 고른다."""
+    engine, cfg, _ = pipeline_fixture(tmp_path, monkeypatch)
+    keep = pdf(cfg.knowledge_folder / '(사양서) Manual Keep(261130).pdf', 'keep')
+    kept = keep.read_bytes()
+    replaced = pdf(cfg.knowledge_folder / '(사양서) Spec(261130).pdf', 'old spec')
+    cfg.publish_pattern = '(사양서) Spec(*).pdf'
+    result = engine.run(cfg)
+    assert result['status'] == 'SUCCESS'
+    assert keep.read_bytes() == kept
+    assert not replaced.exists()
+    assert result['deployment']['retained'] == [replaced.name]
+
+
+def test_default_profile_pattern_is_unchanged(tmp_path, monkeypatch):
+    config = _profile_settings(tmp_path, monkeypatch, {
+        'srs-crawler.yaml': (Path(__file__).resolve().parents[1] / 'config' / 'srs-crawler.yaml').read_text(
+            encoding='utf-8')})
+    assert config.load_config().publish_pattern == '(사양서)*.pdf'
+
+
+class _FakeClock:
+    def __init__(self, step):
+        self.now = 100.0
+        self.step = step
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += self.step
+
+
+def test_run_lock_does_not_acquire_after_deadline(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 마지막 대기 중에 기한이 지나면 잠금이 풀려도 잡지 않는다."""
+    import errno
+    from types import SimpleNamespace
+    locks = module('run_lock')
+    clock = _FakeClock(step=5.0)
+    monkeypatch.setattr(locks, 'time', SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep))
+    attempts = []
+
+    def freed_after_first(lock):
+        attempts.append(clock.now)
+        if len(attempts) == 1:
+            raise OSError(errno.EACCES, 'held by another run')
+
+    monkeypatch.setattr(locks.RunLock, '_try_lock', freed_after_first)
+    lock = locks.RunLock(tmp_path / 'run.lock', timeout=1.0)
+    with pytest.raises(locks.LockHeldError):
+        lock.__enter__()
+    assert attempts == [100.0]
+    assert lock.handle is None
+
+
+def test_run_lock_first_attempt_is_immediate(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    locks = module('run_lock')
+    clock = _FakeClock(step=5.0)
+    monkeypatch.setattr(locks, 'time', SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep))
+    lock = locks.RunLock(tmp_path / 'run.lock', timeout=0)
+    with lock:
+        assert lock.handle is not None
+    assert clock.now == 100.0
+
+
+def test_run_lock_closes_handle_on_interrupt(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 잠금을 기다리다 중단돼도 잠금 파일 핸들을 닫는다."""
+    import errno
+    from types import SimpleNamespace
+    locks = module('run_lock')
+
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(locks, 'time', SimpleNamespace(monotonic=lambda: 0.0, sleep=interrupted))
+
+    def held(lock):
+        raise OSError(errno.EACCES, 'held by another run')
+
+    monkeypatch.setattr(locks.RunLock, '_try_lock', held)
+    lock = locks.RunLock(tmp_path / 'run.lock', timeout=10)
+    with pytest.raises(KeyboardInterrupt):
+        lock.__enter__()
+    assert lock.handle is None
+    (tmp_path / 'run.lock').unlink()
