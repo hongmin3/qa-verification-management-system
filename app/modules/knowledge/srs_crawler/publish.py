@@ -51,6 +51,26 @@ def _same_file_bytes(a: Path, b: Path, chunk_size: int = 1024 * 1024) -> bool:
                 return True
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or getattr(path, 'is_junction', lambda: False)()
+
+
+def _path_identity(path: Path) -> tuple[int, int]:
+    st = path.lstat()
+    return (st.st_dev, st.st_ino)
+
+
+def _validate_archive_root(knowledge_folder: Path) -> Path:
+    archive_root = knowledge_folder / PREVIOUS_FOLDER
+    if _is_link(archive_root):
+        raise ValueError(f'이전판 보관 폴더 위치가 유효하지 않습니다(링크): {archive_root}')
+    if archive_root.exists() and not archive_root.is_dir():
+        raise ValueError(f'이전판 보관 경로가 폴더가 아닙니다: {archive_root}')
+    if archive_root.resolve() != knowledge_folder.resolve() / PREVIOUS_FOLDER:
+        raise ValueError(f'이전판 보관 폴더 위치가 유효하지 않습니다(지식 폴더 밖): {archive_root}')
+    return archive_root
+
+
 def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[Path],
                         file_date: str,
                         replace_pattern: str = '(사양서)*.pdf',
@@ -64,13 +84,7 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         raise ValueError('PDF 이름이 중복되었습니다.')
     expected = {p.name: inspect_pdf(p) for p in generated_pdfs}
     knowledge_folder.mkdir(parents=True, exist_ok=True)
-    archive_root = knowledge_folder / PREVIOUS_FOLDER
-    if archive_root.is_symlink() or getattr(archive_root, 'is_junction', lambda: False)():
-        raise ValueError(f'이전판 보관 폴더는 링크일 수 없습니다: {archive_root}')
-    if archive_root.exists() and not archive_root.is_dir():
-        raise ValueError(f'이전판 보관 경로가 폴더가 아닙니다: {archive_root}')
-    if archive_root.resolve() != knowledge_folder.resolve() / PREVIOUS_FOLDER:
-        raise ValueError(f'이전판 보관 폴더가 지식 폴더 밖을 가리킵니다: {archive_root}')
+    _validate_archive_root(knowledge_folder)
     # tempfile.mkdtemp(mode=0700)의 Windows ACL을 최종 파일로 옮기지 않는다.
     stage = knowledge_folder.parent / ('.srs-publish-' + uuid.uuid4().hex)
     stage.mkdir()
@@ -85,7 +99,9 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
     changed: list[Path] = []
     preserve = False
     archive: Path | None = None
+    archive_id: tuple[int, int] | None = None
     created_root: Path | None = None
+    created_root_id: tuple[int, int] | None = None
     try:
         for p in generated_pdfs:
             shutil.copy2(p, incoming / p.name)
@@ -101,17 +117,26 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
                 raise RuntimeError(f'최종 PDF가 원본과 다릅니다: {p.name}')
         if originals:
             # 보관 위치는 지정할 수 없다. 지식 폴더 밖(예: 부모의 ORG)에 쓰는 경로를 남기지 않는다.
-            created_root_candidate = archive_root if not archive_root.exists() else None
-            candidate_archive = archive_root / (file_date + '-' + uuid.uuid4().hex[:12])
-            if created_root_candidate is not None:
-                archive_root.mkdir(parents=True, exist_ok=True)
-                created_root = created_root_candidate
-            candidate_archive.mkdir(exist_ok=False)
-            archive = candidate_archive
+            staged_archive = stage / 'archive'
+            staged_archive.mkdir()
             for p in originals:
-                shutil.copy2(backup / p.name, archive / p.name)
-                if not _same_file_bytes(archive / p.name, backup / p.name):
+                shutil.copy2(backup / p.name, staged_archive / p.name)
+                if not _same_file_bytes(staged_archive / p.name, backup / p.name):
                     raise RuntimeError(f'이전판 보관본이 원본과 다릅니다: {p.name}')
+            archive_root = _validate_archive_root(knowledge_folder)
+            try:
+                archive_root.mkdir(exist_ok=False)
+            except FileExistsError:
+                archive_root = _validate_archive_root(knowledge_folder)
+            else:
+                created_root = archive_root
+                created_root_id = _path_identity(archive_root)
+            candidate_archive = archive_root / (file_date + '-' + uuid.uuid4().hex[:12])
+            if candidate_archive.exists():
+                raise FileExistsError(f'이전판 보관 폴더가 이미 존재합니다: {candidate_archive}')
+            staged_archive.rename(candidate_archive)
+            archive = candidate_archive
+            archive_id = _path_identity(archive)
         for p in originals:
             if p.name not in expected:
                 p.unlink()
@@ -141,10 +166,21 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         # 배포를 되돌렸거나 복구에 실패해도 이번 실행이 만든 보관본은 지운다. 기존 이전판은 건드리지 않는다.
         # 정리에 실패해도 경고만 남기고 원래 실패 원인을 그대로 알린다.
         try:
+            expected_root = knowledge_folder.resolve() / PREVIOUS_FOLDER
             if archive is not None and archive.exists():
-                shutil.rmtree(archive)
-            if created_root is not None and created_root.is_dir() and not any(created_root.iterdir()):
-                created_root.rmdir()
+                if (_is_link(archive) or not archive.is_dir()
+                        or _path_identity(archive) != archive_id
+                        or archive.resolve().parent != expected_root):
+                    logger.warning('되돌린 배포의 이전판 보관 폴더 소유권을 확인할 수 없어 남깁니다: %s', archive)
+                else:
+                    shutil.rmtree(archive)
+            if created_root is not None and created_root.exists():
+                if (_is_link(created_root) or not created_root.is_dir()
+                        or _path_identity(created_root) != created_root_id
+                        or created_root.resolve() != expected_root):
+                    logger.warning('되돌린 배포의 이전판 루트 소유권을 확인할 수 없어 남깁니다: %s', created_root)
+                elif not any(created_root.iterdir()):
+                    created_root.rmdir()
         except OSError as cleanup_error:
             logger.warning('되돌린 배포의 이전판 보관 폴더를 지우지 못해 남깁니다: %s', cleanup_error.filename or archive)
         if restore_error is not None:

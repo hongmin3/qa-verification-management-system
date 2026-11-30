@@ -525,7 +525,7 @@ def test_previous_folder_external_junction_is_rejected(tmp_path):
     outside.mkdir()
     _junction(live / '_이전판', outside)
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
-    with pytest.raises(ValueError, match='링크'):
+    with pytest.raises(ValueError, match='이전판 보관 폴더 위치가 유효하지 않습니다'):
         publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
     assert old.read_bytes() == before
     assert not (live / new.name).exists()
@@ -534,27 +534,55 @@ def test_previous_folder_external_junction_is_rejected(tmp_path):
 
 
 def test_restore_failure_still_cleans_incomplete_archive_and_preserves_stage(tmp_path, monkeypatch):
-    """Validates: REQ-SYNC-003. 배포 복구가 실패해도 이번 실행이 만든 미완성 보관 폴더는 정리하고 준비 폴더를 보존한다."""
+    """Validates: REQ-SYNC-003. 배포 복구가 실패해도 이번 실행이 만든 보관 폴더는 정리하고 원본 사본이 든 준비 폴더를 보존한다."""
     publish = module('publish')
     live = tmp_path / 'knowledge'
     old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    before = old.read_bytes()
     history = pdf(live / '_이전판' / '2026-11-12' / '(사양서) 과거.pdf', 'history')
     kept_history = history.read_bytes()
     new = pdf(tmp_path / 'source' / old.name, 'new')
     real_copy2 = publish.shutil.copy2
-    def fail_archive_and_restore(src, dst, *args, **kwargs):
-        src_path, dst_path = Path(src), Path(dst)
-        if dst_path.parent.parent.name == '_이전판':
-            raise OSError('archive copy failed')
-        if dst_path.name == 'restore.pdf':
+    def fail_restore(src, dst, *args, **kwargs):
+        if Path(dst).name == 'restore.pdf':
             raise OSError('restore copy failed')
         return real_copy2(src, dst, *args, **kwargs)
-    monkeypatch.setattr(publish.shutil, 'copy2', fail_archive_and_restore)
+    monkeypatch.setattr(publish.shutil, 'copy2', fail_restore)
+    def fail_finalize(result):
+        assert Path(result.org_folder).is_dir()
+        raise OSError('finalize failed')
     with pytest.raises(RuntimeError, match='배포 복구 실패'):
-        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
-    assert list(tmp_path.glob('.srs-publish-*'))
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+                                    finalize=fail_finalize)
+    preserved = list(tmp_path.glob('.srs-publish-*'))
+    assert len(preserved) == 1
+    assert (preserved[0] / 'originals' / old.name).read_bytes() == before
     assert [p.name for p in (live / '_이전판').iterdir()] == ['2026-11-12']
     assert history.read_bytes() == kept_history
+
+
+def test_rollback_skips_archive_cleanup_when_directory_identity_changes(tmp_path, caplog):
+    """Validates: REQ-SYNC-003. 롤백 시 보관 폴더가 다른 디렉터리로 바뀌었으면 삭제하지 않고 경고만 남긴다."""
+    import shutil
+    publish = module('publish')
+    live = tmp_path / 'knowledge'
+    old = pdf(live / '(사양서) Spec(261012).pdf', 'old')
+    before = old.read_bytes()
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261013).pdf', 'new')
+    foreign = tmp_path / 'foreign'
+    foreign_file = pdf(foreign / 'keep.pdf', 'foreign')
+    foreign_bytes = foreign_file.read_bytes()
+    def swap_archive_and_fail(result):
+        archive = Path(result.org_folder)
+        shutil.rmtree(archive)
+        _junction(archive, foreign)
+        raise OSError('finalize failed after swap')
+    with caplog.at_level('WARNING', logger='srs_automation'), pytest.raises(OSError, match='finalize failed'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013',
+                                    finalize=swap_archive_and_fail)
+    assert old.read_bytes() == before
+    assert foreign_file.read_bytes() == foreign_bytes
+    assert any('소유권' in r.getMessage() for r in caplog.records)
 
 
 def test_same_file_bytes_compares_in_chunks(tmp_path):
