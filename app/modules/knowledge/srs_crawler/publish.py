@@ -32,7 +32,7 @@ class PublishResult:
 
 def _open_pdf(path: Path, parent_fd: int | None = None):
     if parent_fd is None:
-        return path.open('rb')
+        return _filesystem_path(path).open('rb')
     return os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd), 'rb')
 
 
@@ -53,7 +53,7 @@ def inspect_pdf(path: Path, *, parent_fd: int | None = None) -> dict:
 
 
 def _same_file_bytes(a: Path, b: Path, chunk_size: int = 1024 * 1024, *, parent_fd: int | None = None) -> bool:
-    with _open_pdf(a, parent_fd) as left, b.open('rb') as right:
+    with _open_pdf(a, parent_fd) as left, _open_pdf(b) as right:
         if os.fstat(left.fileno()).st_size != os.fstat(right.fileno()).st_size:
             return False
         while True:
@@ -71,7 +71,7 @@ def _is_redirect(info: os.stat_result) -> bool:
 
 def _lstat(path: Path, parent_fd: int | None = None) -> os.stat_result:
     if parent_fd is None:
-        return path.lstat()
+        return _filesystem_path(path).lstat()
     return os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
 
 
@@ -86,12 +86,18 @@ def _staging_path(path: Path) -> Path:
     if os.name != 'nt':
         return path
     # The physical path plus the staging tree and PDF name can exceed MAX_PATH.
-    name = str(path)
+    name = str(path.absolute())
     if name.startswith('\\\\?\\'):
         return path
     if name.startswith('\\\\'):
         return Path('\\\\?\\UNC\\' + name[2:])
     return Path('\\\\?\\' + name)
+
+
+def _filesystem_path(path: Path) -> Path:
+    if os.name == 'nt' and len(str(path.absolute())) >= 248:
+        return _staging_path(path)
+    return path
 
 
 def _directory_matches(path: Path, expected: tuple[int, int], *, parent_fd: int | None = None) -> bool:
@@ -103,7 +109,7 @@ def _directory_matches(path: Path, expected: tuple[int, int], *, parent_fd: int 
             and (info.st_dev, info.st_ino) == expected)
 
 
-def _windows_handle(path: Path, access: int, share: int):
+def _windows_handle(path: Path, access: int, share: int, *, follow_reparse: bool = False):
     import ctypes
     from ctypes import wintypes
 
@@ -114,10 +120,23 @@ def _windows_handle(path: Path, access: int, share: int):
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel.CloseHandle.restype = wintypes.BOOL
     # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
-    handle = kernel.CreateFileW(str(_staging_path(path)), access, share, None, 3, 0x02200000, None)
+    flags = 0x02000000 if follow_reparse else 0x02200000
+    handle = kernel.CreateFileW(str(_staging_path(path)), access, share, None, 3, flags, None)
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     return kernel, handle
+
+
+def _windows_file_info(kernel, handle, kind, info):
+    import ctypes
+    from ctypes import wintypes
+
+    get_info = kernel.GetFileInformationByHandleEx
+    get_info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    get_info.restype = wintypes.BOOL
+    if not get_info(handle, kind, ctypes.byref(info), ctypes.sizeof(info)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return info
 
 
 def _open_windows_original(path: Path):
@@ -128,22 +147,31 @@ def _open_windows_original(path: Path):
     class AttributeTag(ctypes.Structure):
         _fields_ = [('attributes', wintypes.DWORD), ('tag', wintypes.DWORD)]
 
+    class FileId(ctypes.Structure):
+        _fields_ = [('volume', ctypes.c_ulonglong), ('id', ctypes.c_ubyte * 16)]
+
     kernel, handle = _windows_handle(path, 0x80000000, 1)  # GENERIC_READ, FILE_SHARE_READ
+    read_handle = handle
     try:
-        info = AttributeTag()
-        get_info = kernel.GetFileInformationByHandleEx
-        get_info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
-        get_info.restype = wintypes.BOOL
-        if not get_info(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):  # FileAttributeTagInfo
-            raise ctypes.WinError(ctypes.get_last_error())
+        info = _windows_file_info(kernel, handle, 9, AttributeTag())  # FileAttributeTagInfo
         if info.tag & WINDOWS_NAME_SURROGATE:
             raise ValueError(f'배포 폴더의 사양서 링크는 교체할 수 없습니다: {path}')
         if info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
             raise ValueError(f'일반 파일만 사양서로 교체할 수 있습니다: {path}')
-        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        if info.tag:
+            # Non-redirecting filters (e.g. compression) must see the actual read.
+            _, read_handle = _windows_handle(path, 0x80000000, 1, follow_reparse=True)
+            original = _windows_file_info(kernel, handle, 18, FileId())  # FileIdInfo
+            readable = _windows_file_info(kernel, read_handle, 18, FileId())
+            if bytes(original) != bytes(readable) or not any(original.id):
+                raise OSError(f'원본 파일의 식별자가 바뀌었습니다: {path}')
+        fd = msvcrt.open_osfhandle(read_handle, os.O_RDONLY | os.O_BINARY)
     except BaseException:
-        kernel.CloseHandle(handle)
+        kernel.CloseHandle(read_handle)
         raise
+    finally:
+        if read_handle != handle:
+            kernel.CloseHandle(handle)
     return os.fdopen(fd, 'rb')
 
 
@@ -173,7 +201,7 @@ def _guard_directory(path: Path, expected: tuple[int, int], *, parent_fd: int | 
 def _publish_directory(source: Path, destination: Path, parent_fd: int | None) -> None:
     if parent_fd is None:
         # Windows rename fails if the destination exists.
-        source.rename(destination)
+        _filesystem_path(source).rename(_filesystem_path(destination))
         return
 
     import ctypes
@@ -197,14 +225,14 @@ def _publish_directory(source: Path, destination: Path, parent_fd: int | None) -
 
 def _replace_file(source: Path, dest: Path, parent_fd: int | None) -> None:
     if parent_fd is None:
-        source.replace(dest)
+        _filesystem_path(source).replace(_filesystem_path(dest))
     else:
         os.replace(source, dest.name, dst_dir_fd=parent_fd)
 
 
 def _unlink_file(path: Path, parent_fd: int | None) -> None:
     if parent_fd is None:
-        path.unlink()
+        _filesystem_path(path).unlink()
     else:
         os.unlink(path.name, dir_fd=parent_fd)
 
@@ -252,9 +280,9 @@ def _remove_created_root(root: Path, identity: tuple[int, int], stage: Path, par
 
 
 def _original_paths(folder: Path, expected: dict, pattern: str, parent_fd: int | None):
-    entries = os.listdir(folder if parent_fd is None else parent_fd)
+    entries = os.listdir(_filesystem_path(folder) if parent_fd is None else parent_fd)
     if os.name == 'nt':
-        archives = {p.name for p in folder.glob(pattern)}
+        archives = {p.name for p in _filesystem_path(folder).glob(pattern)}
     else:
         archives = {name for name in entries if fnmatchcase(name, pattern)}
     overwritten = {}
@@ -273,7 +301,7 @@ def _original_paths(folder: Path, expected: dict, pattern: str, parent_fd: int |
 
 
 def _copy_writable(source: Path, destination: Path) -> None:
-    shutil.copy2(source, destination)
+    shutil.copy2(_filesystem_path(source), _filesystem_path(destination))
     if os.name == 'nt':
         destination.chmod(stat.S_IREAD | stat.S_IWRITE)
 
@@ -300,7 +328,7 @@ def _validate_archive_root(knowledge_folder: Path, knowledge_fd: int | None = No
         raise ValueError(f'이전판 보관 폴더 위치가 유효하지 않습니다(링크): {archive_root}')
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError(f'이전판 보관 경로가 폴더가 아닙니다: {archive_root}')
-    if knowledge_fd is None and archive_root.resolve() != knowledge_folder / PREVIOUS_FOLDER:
+    if knowledge_fd is None and _staging_path(_filesystem_path(archive_root).resolve()) != _staging_path(archive_root):
         raise ValueError(f'이전판 보관 폴더 위치가 유효하지 않습니다(지식 폴더 밖): {archive_root}')
     return archive_root
 
@@ -317,8 +345,14 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
     if len(names) != len(set(names)):
         raise ValueError('PDF 이름이 중복되었습니다.')
     expected = {p.name: inspect_pdf(p) for p in generated_pdfs}
-    knowledge_folder.mkdir(parents=True, exist_ok=True)
-    knowledge_folder = knowledge_folder.resolve(strict=True)
+    _filesystem_path(knowledge_folder).mkdir(parents=True, exist_ok=True)
+    knowledge_folder = _filesystem_path(knowledge_folder).resolve(strict=True)
+    if os.name == 'nt':
+        name = str(knowledge_folder)
+        if name.startswith('\\\\?\\UNC\\'):
+            knowledge_folder = Path('\\\\' + name[8:])
+        elif name.startswith('\\\\?\\'):
+            knowledge_folder = Path(name[4:])
     knowledge_id = _path_identity(knowledge_folder)
     with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
         return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,
@@ -433,7 +467,7 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
                         logger.warning('되돌린 배포의 이전판 보관 폴더 소유권을 확인할 수 없어 남깁니다: %s', archive)
                     else:
                         if archive_fd is None:
-                            archive.rename(discarded)
+                            _filesystem_path(archive).rename(discarded)
                         else:
                             os.rename(archive.name, discarded, src_dir_fd=archive_fd)
                         cleanup_target = discarded

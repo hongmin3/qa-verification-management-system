@@ -861,6 +861,8 @@ def test_case_only_publish_and_restore(tmp_path, abort):
         result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
         assert (live / new.name).read_bytes() == new.read_bytes()
         assert (Path(result.org_folder) / old.name).read_bytes() == before
+        assert [p.name for p in live.glob('*.pdf')] == [new.name]
+        assert [p.name for p in Path(result.org_folder).iterdir()] == [old.name]
 
 
 def test_broken_link_at_generated_name_is_rejected(tmp_path):
@@ -942,6 +944,49 @@ def test_created_root_replaced_before_delete_is_preserved(tmp_path, monkeypatch)
     with pytest.raises(OSError, match='폴더가 바뀌었습니다'):
         publish._remove_created_root(root, identity, tmp_path / 'stage', None)
     assert os.path.lexists(root) and outside.is_file()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 보관 경로 MAX_PATH 경계')
+def test_long_path_archive_keeps_external_path_format(tmp_path):
+    publish = module('publish')
+    live = tmp_path / ('k' * (236 - len(str(tmp_path)) - 1))
+    old = pdf(live / '(사양서) a.pdf', 'old')
+    new = pdf(tmp_path / 'source' / '(사양서) b.pdf', 'new')
+    before = old.read_bytes()
+    result = publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261013')
+    archive = Path(result.org_folder)
+    assert len(str(archive)) > 260 and archive.parent == live / '_이전판'
+    assert not str(archive).startswith('\\\\?\\')
+    assert Path('\\\\?\\' + str(archive), old.name).read_bytes() == before
+    assert (live / new.name).read_bytes() == new.read_bytes()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 파일 정보 핸들')
+def test_windows_filter_tag_reopens_the_same_regular_file(tmp_path, monkeypatch):
+    publish = module('publish')
+    old = pdf(tmp_path / 'knowledge' / '(사양서) a.pdf', 'old')
+    expected = old.read_bytes()
+    new = pdf(tmp_path / 'source' / '(사양서) b.pdf', 'new')
+    native_handle = publish._windows_handle
+    native_info = publish._windows_file_info
+    opened = []
+
+    def capture(path, access, share, *, follow_reparse=False):
+        if path == old:
+            opened.append(follow_reparse)
+        return native_handle(path, access, share, follow_reparse=follow_reparse)
+
+    def tagged(kernel, handle, kind, value):
+        result = native_info(kernel, handle, kind, value)
+        if kind == 9:
+            result.tag = 0x80000017  # Model a non-redirecting WOF tag.
+        return result
+
+    monkeypatch.setattr(publish, '_windows_handle', capture)
+    monkeypatch.setattr(publish, '_windows_file_info', tagged)
+    result = publish.archive_and_publish(knowledge_folder=old.parent, generated_pdfs=[new], file_date='261013')
+    assert opened == [False, True]
+    assert (Path(result.org_folder) / old.name).read_bytes() == expected
 
 
 @pytest.mark.parametrize('profile', ['', 'bellalun-1.0.12', 'bellalun-2.0.0'])
