@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import smtplib
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,9 @@ from app.core.notifier import (
     notify_for_error,
 )
 from app.core.storage import Storage
+
+
+_REAL_SEND = notifier._send
 
 
 @pytest.fixture
@@ -368,6 +373,99 @@ def _age_claim(storage: Storage, kind: str, minutes: int) -> None:
         db.execute("UPDATE notifications SET last_claimed_at=? WHERE kind=?", (old, kind))
 
 
+@pytest.mark.parametrize("use_tls", [True, False])
+@pytest.mark.parametrize(
+    "phase, expected, retry",
+    [
+        ("before_data", "failed", True),
+        ("rejected", "failed", True),
+        ("after_data", "ambiguous", False),
+        ("interrupted", None, False),
+        ("quit", "sent", False),
+    ],
+)
+def test_dedupe_uses_smtp_delivery_phase(configured, storage, monkeypatch, use_tls, phase, expected, retry):
+    # Validates: REQ-QAINTEL-049
+    from dataclasses import replace
+
+    settings = replace(notifier.load_email_settings(), use_tls=use_tls)
+    monkeypatch.setattr(notifier, "load_email_settings", lambda: settings)
+    monkeypatch.setattr(notifier, "_send", _REAL_SEND)
+    sends = []
+    attempts = []
+
+    class SyntheticSMTP(smtplib.SMTP):
+        def __init__(self, *args, **kwargs):
+            attempts.append(self)
+            self.awaiting_data_payload = False
+
+        def __exit__(self, *exc):
+            if phase == "quit" and len(attempts) == 1:
+                raise smtplib.SMTPResponseException(421, b"quit failed")
+
+        def starttls(self):
+            pass
+
+        def ehlo_or_helo_if_needed(self):
+            pass
+
+        def has_extn(self, name):
+            return False
+
+        def login(self, *args):
+            pass
+
+        def mail(self, *args):
+            return 250, b"ok"
+
+        def rcpt(self, *args):
+            return 250, b"ok"
+
+        def putcmd(self, command, args=""):
+            assert command == "data"
+
+        def getreply(self):
+            if not self.awaiting_data_payload:
+                if phase == "before_data" and len(attempts) == 1:
+                    raise smtplib.SMTPServerDisconnected("disconnected before DATA response")
+                self.awaiting_data_payload = True
+                return 354, b"send payload"
+            if len(attempts) == 1:
+                if phase == "after_data":
+                    raise smtplib.SMTPServerDisconnected("disconnected after DATA payload")
+                if phase == "interrupted":
+                    raise KeyboardInterrupt
+                if phase == "rejected":
+                    return 451, b"rejected"
+            return 250, b"accepted"
+
+        def send(self, payload):
+            sends.append(payload)
+
+        def _rset(self):
+            pass
+
+    monkeypatch.setattr(notifier.smtplib, "SMTP", SyntheticSMTP)
+    monkeypatch.setattr(notifier.smtplib, "SMTP_SSL", SyntheticSMTP)
+    episode = "SESSION:example"
+
+    def attempt():
+        return notify(KIND_QUOTA_EXHAUSTED, "synthetic", storage=storage, dedupe_key=episode)
+
+    if expected is None:
+        with pytest.raises(KeyboardInterrupt):
+            attempt()
+    else:
+        assert attempt()["status"] == expected
+    assert len(sends) == (0 if phase == "before_data" else 1)
+    _age_claim(storage, f"{KIND_QUOTA_EXHAUSTED}:{episode}", 600)
+
+    assert attempt()["status"] == ("sent" if retry else "skipped_cooldown")
+    assert len(attempts) == (2 if retry else 1)
+    [record] = storage.notification_log()
+    assert record["sent_count"] == int(retry or expected == "sent")
+
+
 def test_dedupe_claim_left_unsent_by_a_killed_process_is_reclaimed_after_30_minutes(storage: Storage) -> None:
     kind = "claude_usage_limit:WEEKLY:2026-10-17T16:00:00+00:00"
     assert storage.claim_notification(kind, "")          # 선점한 뒤 보내기 전에 프로세스가 죽었다
@@ -384,6 +482,25 @@ def test_sent_dedupe_notification_is_never_reclaimed(storage: Storage) -> None:
     storage.mark_notification_sent(kind)
     _age_claim(storage, kind, 600)
     assert not storage.claim_notification(kind, "")
+
+
+def test_old_notification_records_keep_their_dedupe_on_schema_upgrade(tmp_path: Path) -> None:
+    # Validates: REQ-QAINTEL-049
+    db_path = tmp_path / "old.db"
+    timestamp = "2026-10-17T16:00:00+00:00"
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            "CREATE TABLE notifications (kind TEXT PRIMARY KEY, last_sent_at TEXT, "
+            "last_claimed_at TEXT NOT NULL, sent_count INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execute("INSERT INTO notifications VALUES (?, ?, ?, 1)", ("limit:example", timestamp, timestamp))
+
+    upgraded = Storage(db_path)
+    assert not upgraded.claim_notification("limit:example", "")
+    [record] = upgraded.notification_log()
+    assert record["last_sent_at"] == timestamp
+    assert record["sent_count"] == 1
+    assert record["data_started"] == 0
 
 
 def test_cooldown_claim_is_unchanged_by_the_stale_rule(storage: Storage) -> None:

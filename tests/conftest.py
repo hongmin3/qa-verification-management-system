@@ -51,7 +51,7 @@ def _no_real_mail(monkeypatch):
     """
     from app.core import notifier
 
-    monkeypatch.setattr(notifier, "_send", lambda config, message: None)
+    monkeypatch.setattr(notifier, "_send", lambda config, message, **kwargs: None)
 
 
 @pytest.fixture(autouse=True)

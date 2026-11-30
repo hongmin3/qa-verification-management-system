@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import re
 import smtplib
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -240,18 +241,44 @@ def _build_message(config: EmailSettings, kind: str, detail: str, context: dict 
     return message
 
 
-def _send(config: EmailSettings, message: EmailMessage) -> None:
-    if config.use_tls:
-        with smtplib.SMTP(config.host, config.port, timeout=20) as server:
-            server.starttls()
+class _AmbiguousDelivery(Exception):
+    """DATA 전송은 시작됐지만 SMTP 수락을 확인하지 못했다."""
+
+
+def _send(config: EmailSettings, message: EmailMessage, *, on_data: Callable[[], None] | None = None) -> None:
+    client = smtplib.SMTP if config.use_tls else smtplib.SMTP_SSL
+    data_started = accepted = rejected = False
+    try:
+        with client(config.host, config.port, timeout=20) as server:
+            if config.use_tls:
+                server.starttls()
             if config.username and config.password:
                 server.login(config.username, config.password)
-            server.send_message(message)
-        return
-    with smtplib.SMTP_SSL(config.host, config.port, timeout=20) as server:
-        if config.username and config.password:
-            server.login(config.username, config.password)
-        server.send_message(message)
+            read_reply = server.getreply
+
+            def track_data_reply():
+                nonlocal data_started
+                code, reply = read_reply()
+                # smtplib가 DATA의 354 응답을 받으면 바로 본문을 전송한다.
+                if code == 354:
+                    if on_data is not None:
+                        on_data()
+                    data_started = True
+                return code, reply
+
+            server.getreply = track_data_reply
+            try:
+                server.send_message(message)
+            except smtplib.SMTPDataError as exc:
+                rejected = 400 <= exc.smtp_code < 600
+                raise
+            accepted = True
+    except OSError as exc:
+        if accepted:
+            return  # QUIT 오류는 이미 확인한 DATA 수락을 뒤집지 않는다.
+        if data_started and not rejected:
+            raise _AmbiguousDelivery(type(exc).__name__) from exc
+        raise
 
 
 def notify(kind: str, detail: str, context: dict | None = None, storage: Storage | None = None,
@@ -260,7 +287,7 @@ def notify(kind: str, detail: str, context: dict | None = None, storage: Storage
 
     `recipients` 를 주면 `NOTIFY_EMAIL_TO` 대신 그 주소로만 보낸다(주소가 없으면 `not_configured`).
     `dedupe_key` 를 주면 쿨다운 대신 "같은 키에는 한 번만"이다(한도 묶음 알림, REQ-QAINTEL-049).
-    반환값은 무엇을 했는지 기록용이다: `sent` / `skipped_cooldown` / `not_configured` / `failed`.
+    반환값은 무엇을 했는지 기록용이다: `sent` / `skipped_cooldown` / `not_configured` / `failed` / `ambiguous`.
     """
     result = {"kind": kind, "status": "not_configured"}
     try:
@@ -278,8 +305,14 @@ def notify(kind: str, detail: str, context: dict | None = None, storage: Storage
             return result
         message = _build_message(config, kind, detail, context, subject, once=bool(dedupe_key))
         try:
-            _send(config, message)
-        except BaseException:
+            if dedupe_key:
+                _send(config, message, on_data=lambda: storage.mark_notification_data_started(claim))
+            else:
+                _send(config, message)
+        except _AmbiguousDelivery as exc:
+            logger.warning("notification_delivery_ambiguous kind=%s error_type=%s", kind, exc)
+            return {"kind": kind, "status": "ambiguous", "message_id": message["Message-ID"]}
+        except Exception:
             if dedupe_key:
                 # 한 번만 보내는 알림은 못 보냈으면 선점을 풀어, 같은 묶음의 다음 멈춤이 다시 시도하게 한다.
                 try:

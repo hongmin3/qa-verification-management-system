@@ -124,7 +124,7 @@ class Storage(VxUsageStorageMixin, DailyQaStorageMixin, VxChatStorageMixin, VxDe
                 );
                 CREATE TABLE IF NOT EXISTS notifications (
                     kind TEXT PRIMARY KEY, last_sent_at TEXT, last_claimed_at TEXT NOT NULL,
-                    sent_count INTEGER NOT NULL DEFAULT 0
+                    sent_count INTEGER NOT NULL DEFAULT 0, data_started INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS qa_agent_approvals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -178,6 +178,10 @@ class Storage(VxUsageStorageMixin, DailyQaStorageMixin, VxChatStorageMixin, VxDe
             revision_columns = {row["name"] for row in db.execute("PRAGMA table_info(manual_revisions)")}
             if "target_version" not in revision_columns:
                 db.execute("ALTER TABLE manual_revisions ADD COLUMN target_version TEXT NOT NULL DEFAULT ''")
+            db.execute("BEGIN IMMEDIATE")
+            notification_columns = {row["name"] for row in db.execute("PRAGMA table_info(notifications)")}
+            if "data_started" not in notification_columns:
+                db.execute("ALTER TABLE notifications ADD COLUMN data_started INTEGER NOT NULL DEFAULT 0")
             now = datetime.now(timezone.utc).isoformat()
             for name in self.DEFAULT_PRODUCTS:
                 db.execute("INSERT OR IGNORE INTO products(name,created_at) VALUES(?,?)", (name, now))
@@ -873,15 +877,21 @@ class Storage(VxUsageStorageMixin, DailyQaStorageMixin, VxChatStorageMixin, VxDe
         있을 때 매 실행마다 SMTP 접속을 시도하지 않게 하기 위함이다.
 
         한 번만 보내는 알림(`cooldown_before_iso=""`)은 선점한 뒤 보내기 전에 프로세스가 죽으면 보낸 기록 없이
-        남는다. 선점한 지 `STALE_CLAIM_MINUTES` 가 지나도 보낸 기록이 없으면 다시 선점하게 한다 (REQ-QAINTEL-049).
+        남는다. 선점한 지 `STALE_CLAIM_MINUTES` 가 지나도 데이터 전송을 시작하지 않았으면 다시 선점한다 (REQ-QAINTEL-049).
         """
         now_at = datetime.now(timezone.utc)
         now = now_at.isoformat()
         stale_before = (now_at - timedelta(minutes=STALE_CLAIM_MINUTES)).isoformat()
         with self.connect() as db:
-            row = db.execute("SELECT last_claimed_at, last_sent_at FROM notifications WHERE kind=?", (kind,)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT last_claimed_at, last_sent_at, data_started FROM notifications WHERE kind=?", (kind,)
+            ).fetchone()
             if row is not None and row["last_claimed_at"] > cooldown_before_iso:
-                abandoned = not cooldown_before_iso and row["last_sent_at"] is None and row["last_claimed_at"] < stale_before
+                abandoned = (
+                    not cooldown_before_iso and not row["data_started"]
+                    and row["last_sent_at"] is None and row["last_claimed_at"] < stale_before
+                )
                 if not abandoned:
                     return False
             db.execute(
@@ -890,6 +900,10 @@ class Storage(VxUsageStorageMixin, DailyQaStorageMixin, VxChatStorageMixin, VxDe
                 (kind, now),
             )
         return True
+
+    def mark_notification_data_started(self, kind: str) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE notifications SET data_started=1 WHERE kind=?", (kind,))
 
     def release_notification(self, kind: str) -> None:
         """보내지 못한 알림의 선점을 푼다. 한 번도 보낸 적 없는 행만 지워 다음 시도가 다시 선점할 수 있게 한다."""
@@ -900,7 +914,7 @@ class Storage(VxUsageStorageMixin, DailyQaStorageMixin, VxChatStorageMixin, VxDe
         now = datetime.now(timezone.utc).isoformat()
         with self.connect() as db:
             db.execute(
-                "UPDATE notifications SET last_sent_at=?, sent_count=sent_count+1 WHERE kind=?", (now, kind)
+                "UPDATE notifications SET last_sent_at=?, sent_count=sent_count+1, data_started=0 WHERE kind=?", (now, kind)
             )
 
     def notification_log(self) -> list[dict]:

@@ -47,7 +47,7 @@ def fake_smtp(monkeypatch):
     monkeypatch.setattr(notifier, 'load_email_settings', lambda: notifier.EmailSettings(
         host='smtp.example.test', port=25, use_tls=True, sender='bot@example.test', recipients=('ops@example.test',),
         username='', password='', cooldown_minutes=180, enabled=True))
-    monkeypatch.setattr(notifier, '_send', lambda config, message: sent.append(message))
+    monkeypatch.setattr(notifier, '_send', lambda config, message, **kwargs: sent.append(message))
     monkeypatch.setattr(notifier, 'admin_recipients', lambda settings=None: ('admin@example.test',))
 
     class Box:
@@ -222,7 +222,7 @@ def test_notify_sends_only_to_given_recipients_once_per_key(tmp_path, monkeypatc
     monkeypatch.setattr(notifier, 'load_email_settings', lambda: notifier.EmailSettings(
         host='smtp.example.test', port=25, use_tls=True, sender='bot@example.test', recipients=('ops@example.test',),
         username='', password='', cooldown_minutes=180, enabled=True))
-    monkeypatch.setattr(notifier, '_send', lambda config, message: sent.append(message))
+    monkeypatch.setattr(notifier, '_send', lambda config, message, **kwargs: sent.append(message))
     storage = Storage(tmp_path / 'n.db')
     for _ in range(2):
         notifier.notify(notifier.KIND_CLAUDE_USAGE_LIMIT, '본문', storage=storage, recipients=('admin@example.test',),
@@ -287,7 +287,7 @@ def test_workflow_email_subject_names_limit():
 def test_failed_send_releases_the_episode_so_the_next_stop_retries(tmp_path, usage_file, fake_smtp, monkeypatch):
     state = {'fail': True}
 
-    def flaky(config, message):
+    def flaky(config, message, **kwargs):
         if state['fail']:
             raise OSError('smtp down')
         fake_smtp.sent.append(message)
@@ -310,7 +310,7 @@ def test_notify_failure_releases_claim_but_success_keeps_it(tmp_path, monkeypatc
     from app.core.storage import Storage
     sent, state = [], {'fail': True}
 
-    def flaky(config, message):
+    def flaky(config, message, **kwargs):
         if state['fail']:
             raise OSError('smtp down')
         sent.append(message)

@@ -18,6 +18,7 @@
 | 매뉴얼 검색 조건 공유·본문 검색·색인 갱신 | [Manual Hub](../services/qa-manual-hub/README.md) · [검색 개선 계획](superpowers/plans/2026-11-06-manual-hub-search.md) · SPEC의 REQ-HUB-008과 TEST-HUB-008 |
 | Bellalun 공용 서버 설치·조회·ALM 사양과 지침 동기화 | 앱 안 `/static/skills/bellalun/index.html` · [운영 절차](BELLALUN_SHARED.md) · [사양](../specs/bellalun-shared.md) · [구현 계획](superpowers/plans/2026-11-03-bellalun-shared.md) |
 | **매일 어떤 자동화가 돌고 어디로 보고되는지** | [SPEC 4절](../SPEC.md#4-전체-자동화-흐름) · 설치·실행 확인 결과는 [progress](../progress.md) |
+| Claude 한도 알림의 재전송 조건 확인 | [QA Intelligence 사양 REQ-QAINTEL-049](../specs/qa-intelligence.md#req-qaintel-049-한도-알림과-풀린-뒤-이어-하기) |
 | 개발 사양·변경 이력·진행 상태 확인 | [SPEC](../SPEC.md) · [CHANGELOG](../CHANGELOG.md) · [progress](../progress.md) |
 | VXvue·Bellalun에서 XIPL 공용 문서 읽기 | [XIPL 공용 조회 사양](../specs/xipl-shared.md) · [구현 계획](superpowers/plans/2026-11-03-xipl-shared.md) |
 | master 통합·운영 배포 상태 | [진행 상태](../progress.md) · 2026-11-12 Redmine 초안 응답 보완 선택 배포·복구 위치·실제 MCP 확인, 기존 브랜치 통합·배포 이력 |
