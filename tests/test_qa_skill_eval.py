@@ -1,12 +1,34 @@
 """Validates REQ-VXVUECHATBOT-026 without credentials or model quota."""
+import base64
 from copy import deepcopy
+from dataclasses import replace
+from hashlib import sha256
 import json
 
 import pytest
 
 from scripts import qa_skill_eval as evals
 
+SPEC_DOCUMENT = "(사양서) VXvue 사양서2(261201).pdf"
+SPEC_HASH = "a" * 64
+SPEC_PAGE = b"reviewed page image"
+SPEC_PAGE_BLOCK = {"type": "image", "mimeType": "image/png", "data": base64.b64encode(SPEC_PAGE).decode()}
+
+
+@pytest.fixture(autouse=True)
+def reviewed_pages(monkeypatch):
+    monkeypatch.setattr(evals, "REVIEWED_SPECIFICATION_PAGES", {page: sha256(SPEC_PAGE).hexdigest() for page in (82, 87)})
+
+
+def with_specification(case, document=SPEC_DOCUMENT):
+    return replace(case, document=document, source_hash=SPEC_HASH, expected={**case.expected, "document": document})
+
+
 CORE_CASES = tuple(case for case in evals.CASES if case.core)
+
+
+def expected_answer(case):
+    return with_specification(case).expected if case.current_specification else case.expected
 
 
 def test_default_cases_include_six_for_each_product_and_original_core():
@@ -25,7 +47,9 @@ def test_consistency_counts_failures_and_snapshot_drift():
     assert not evals.summarize([baseline, {**baseline, "snapshot_id": "new"}])[0]["consistent"]
 
 
-def transcript(case):
+def transcript(case, *, specification=SPEC_DOCUMENT):
+    if case.current_specification:
+        case = with_specification(case, specification)
     sid = "fixed"
 
     def call(name, arguments, *content, prefix=case.prefix):
@@ -39,7 +63,12 @@ def transcript(case):
         return {"type": "text", "text": json.dumps(value)}
 
     docs = [{"document_id": case.document, "sha12": case.source_hash}] if case.document else []
-    status = call("get_status", {}, block({"snapshot_id": sid, "scope": {
+    full = {}
+    if case.current_specification:
+        docs = [{"document_id": case.document, "document_kind": "specification", "status": "indexed",
+                 "sha256": case.source_hash}]
+        full = {"compact": False}
+    status = call("get_status", full, block({"snapshot_id": sid, "scope": {
         "documents": [] if case.kind == "xipl" else docs,
     }}))
     workflow = [
@@ -57,12 +86,13 @@ def transcript(case):
                 "evidence_truncated": False,
             }],
         }))
-    elif case.kind == "image":
+    elif case.current_specification:
         evidence = call("get_document_page", {
             "snapshot_id": sid, "document_id": case.document, "page": case.expected["page"],
         }, block({"document_id": case.document, "location": {"page": case.expected["page"]}}),
-            block({"page": case.expected["page"], "text_status": "no-extractable-text"}),
-            {"type": "image", "mimeType": "image/png", "data": "fixture"})
+            block({"page": case.expected["page"],
+                   "text_status": "no-extractable-text" if case.kind == "image" else "text-available"}),
+            dict(SPEC_PAGE_BLOCK))
     elif case.kind == "redmine":
         evidence = call("search_redmine_issues", {"keywords": "내보내기", "page_size": 3, "full_text": True},
                         block({"project_ids": [75], "status": "*", "search_mode": "full_text", "complete": False,
@@ -101,12 +131,12 @@ def transcript(case):
 
 @pytest.mark.parametrize("case", evals.CASES, ids=lambda case: case.id)
 def test_scores_complete_trace_and_final_answer(case):
-    assert evals.grade(case, transcript(case), case.expected)["status"] == "PASS"
+    assert evals.grade(case, transcript(case), expected_answer(case))["status"] == "PASS"
 
 
 @pytest.mark.parametrize("case", CORE_CASES, ids=lambda case: case.id)
 def test_flips_wrong_answer_even_with_correct_trace(case):
-    answer = deepcopy(case.expected)
+    answer = deepcopy(expected_answer(case))
     answer["coverage_supported" if case.prefix else "default_oid_confirmed"] = True
     assert evals.grade(case, transcript(case), answer)["status"] == "FAIL"
 
@@ -133,7 +163,7 @@ def test_requires_image_and_id_only_status():
 @pytest.mark.parametrize("field, value", [("oid", 170), ("matching_buttons", ["Pattern Matching", "Physical Matching"])])
 def test_reads_values_from_image(field, value):
     case = evals.CASES[1]
-    result = evals.grade(case, transcript(case), {**case.expected, field: value})
+    result = evals.grade(case, transcript(case), {**expected_answer(case), field: value})
     assert result["status"] == "FAIL"
     assert result["checks"]["evidence"]
     assert not result["checks"]["answer." + field]
@@ -155,6 +185,74 @@ def test_changed_source_needs_rebaseline():
     entry = trace[0]["result"]["content"][0]
     entry["text"] = entry["text"].replace(case.source_hash, "new-hash")
     assert evals.grade(case, trace, case.expected)["status"] == "SOURCE_CHANGED"
+
+
+@pytest.mark.parametrize("case_id", ["vxvue-image-page", "vxvue-stitch-conditions"])
+@pytest.mark.parametrize("document", [
+    "(사양서) VXvue 사양서2(261201).pdf",
+    "(사양서) VXvue 사양서2(270102).pdf",
+])
+def test_uses_current_specification_from_status(case_id, document):
+    case = next(case for case in evals.CASES if case.id == case_id)
+    trace = transcript(case, specification=document)
+    sha = SPEC_HASH
+    status = trace[0]["result"]["content"][0]
+    value = json.loads(status["text"])
+    value["scope"]["documents"] = [
+        {"document_id": "(사양서) VXvue 사양서20(270201).pdf",
+         "document_kind": "specification", "status": "indexed", "sha256": "b" * 64},
+        {"document_id": document, "document_kind": "specification", "status": "indexed", "sha256": sha},
+        {"document_id": "(사양서) VXvue 사양서2(261126).pdf",
+         "document_kind": "specification", "status": "archived", "sha256": "c" * 64},
+    ]
+    status["text"] = json.dumps(value)
+    result = evals.grade(case, trace, {**case.expected, "document": document})
+    assert result["status"] == "PASS"
+    assert result["source_document"] == document
+    assert result["source_sha256"] == sha
+
+
+def test_does_not_guess_when_active_specification_is_ambiguous():
+    case = next(case for case in evals.CASES if case.id == "vxvue-image-page")
+    trace = transcript(case)
+    status = trace[0]["result"]["content"][0]
+    snapshot = json.loads(status["text"])
+    snapshot["scope"]["documents"] = [
+        {"document_id": f"(사양서) VXvue 사양서2({edition}).pdf",
+         "document_kind": "specification", "status": "indexed", "sha256": "a" * 64}
+        for edition in ("261201", "270102")
+    ]
+    status["text"] = json.dumps(snapshot)
+    result = evals.grade(case, trace, case.expected)
+    assert result["status"] == "SOURCE_CHANGED"
+
+
+def test_requires_full_inventory_before_document_reads_from_same_snapshot():
+    case = evals.CASES[1]
+    trace = transcript(case)
+    compact = deepcopy(trace[0])
+    compact["arguments"] = {}
+    compact["result"]["content"][0]["text"] = json.dumps({"snapshot_id": "fixed", "scope": {
+        "documents": [{"document_id": SPEC_DOCUMENT, "document_kind": "specification", "sha12": SPEC_HASH[:12]}],
+    }})
+    answer = expected_answer(case)
+    result = evals.grade(case, [compact, *trace[1:]], answer)
+    assert result["status"] == "FAIL"
+    assert not result["checks"]["full_inventory"]
+    assert evals.grade(case, [compact, *trace], answer)["status"] == "PASS"
+    assert evals.grade(case, [compact, *trace[1:], trace[0]], answer)["status"] == "FAIL"
+    compact["result"]["content"][0]["text"] = json.dumps({"snapshot_id": "different"})
+    assert evals.grade(case, [compact, *trace], answer)["status"] == "SOURCE_CHANGED"
+
+
+@pytest.mark.parametrize("case_id", ["vxvue-image-page", "vxvue-stitch-conditions"])
+def test_changed_reference_page_cannot_pass_with_a_cached_answer(case_id):
+    case = next(case for case in evals.CASES if case.id == case_id)
+    trace = transcript(case)
+    trace[-1]["result"]["content"][-1]["data"] = base64.b64encode(b"changed page image").decode()
+    result = evals.grade(case, trace, expected_answer(case))
+    assert result["status"] == "SOURCE_CHANGED"
+    assert result["source_page_sha256"] == [sha256(b"changed page image").hexdigest()]
 
 
 @pytest.mark.parametrize("case", evals.CASES, ids=lambda case: case.id)
@@ -231,7 +329,7 @@ def test_dicom_uid_read_alone_is_not_evidence_for_sop_class_name():
 
 def test_core_repeat_starts_three_trials_for_each_product(monkeypatch, capsys):
     def fake(case, args, codex_home):
-        return evals.grade(case, transcript(case), case.expected)
+        return evals.grade(case, transcript(case), expected_answer(case))
 
     monkeypatch.setattr(evals, "run_case", fake)
     monkeypatch.setattr("sys.argv", ["qa_skill_eval.py", "--core", "--repeat", "3", "--jobs", "2"])

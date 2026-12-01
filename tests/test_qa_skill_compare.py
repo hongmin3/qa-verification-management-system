@@ -18,6 +18,8 @@ def results():
          "model": "model", "snapshot_id": "bellalun" if case.prefix else "vxvue",
          "xipl_snapshot_id": "xipl" if case.kind == "xipl" else None,
          "live_evidence_sha256": ["evidence"] if case.kind in ("redmine", "polarion") else [],
+         "source_document": "current.pdf" if case.current_specification else None,
+         "source_sha256": "a" * 64 if case.current_specification else None,
          "answer": case.expected}
         for case, phase, trial in gate.matrix()
     ]
@@ -61,6 +63,51 @@ def test_dissimilar_or_unavailable_inputs_block(kind):
     else:
         candidate[0]["status"] = "RUN_ERROR"
     assert gate.compare(baseline, candidate)["status"] == "INCOMPARABLE"
+
+
+@pytest.mark.parametrize("field, replacement", [
+    ("source_document", "different.pdf"),
+    ("source_sha256", "b" * 64),
+    ("source_sha256", None),
+])
+def test_compares_same_specification_across_both_editions_and_all_cases(field, replacement):
+    baseline = results()
+    candidate = deepcopy(baseline)
+    next(row for row in candidate if row["case"] == "vxvue-image-page" and row["phase"] == "core")[field] = replacement
+    assert gate.compare(baseline, candidate)["status"] == "INCOMPARABLE"
+
+    baseline = results()
+    for row in baseline:
+        if row["case"] == "vxvue-stitch-conditions":
+            row[field] = replacement
+    assert gate.compare(baseline, deepcopy(baseline))["status"] == "INCOMPARABLE"
+
+
+def test_missing_full_inventory_is_candidate_regression_with_same_snapshot():
+    baseline = results()
+    candidate = deepcopy(baseline)
+    failed = next(row for row in candidate if row["case"] == "vxvue-image-page")
+    failed.update(status="FAIL", source_document=None, source_sha256=None, checks={"full_inventory": False})
+    assert gate.compare(baseline, candidate)["status"] == "REGRESSION"
+
+    for row in baseline + candidate:
+        if row["case"] == "vxvue-image-page":
+            row.update(status="FAIL", source_document=None, source_sha256=None, checks={"full_inventory": False})
+    assert gate.compare(baseline, candidate)["status"] == "INCOMPARABLE"
+
+
+def test_reviews_new_source_if_both_editions_fail_all_attempts():
+    baseline = results()
+    candidate = deepcopy(baseline)
+    for row in [*baseline, *candidate]:
+        if row["case"] == "vxvue-image-page":
+            row["status"] = "FAIL"
+    report = gate.compare(baseline, candidate)
+    assert report["status"] == "INCOMPARABLE"
+    assert any("채점 기준" in message for message in report["problems"])
+
+    next(row for row in baseline if row["case"] == "vxvue-image-page")["status"] = "PASS"
+    assert gate.compare(baseline, candidate)["status"] == "REGRESSION"
 
 
 def test_deploy_gate_precedes_file_transfer_and_uses_tested_copy():

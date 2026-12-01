@@ -1,18 +1,25 @@
 """Run and grade read-only QA questions through Codex and the shared MCP."""
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.core.product_knowledge import document_logical_key
 
 SERVER = "vxvue-ai"
 LIVE_TOOLS = {"bellalun_search_redmine_issues", "get_polarion_item"}
@@ -35,6 +42,7 @@ class Case:
     markers: tuple[str, ...] = ()
     name_paragraph: int | None = None
     extra_tools: tuple[str, ...] = ()
+    current_specification: bool = False
 
     @property
     def tools(self):
@@ -42,8 +50,16 @@ class Case:
 
 
 BELLALUN_DOC = "(TC) Mammo System 연동 TestCase (개정).xlsx"
-VXVUE_DOC = "(사양서) VXvue 사양서2(261126).pdf"
-VXVUE_DOC_SHA12 = "6e3f9d1c1ff8"
+VXVUE_SPECIFICATION = "(사양서) VXvue 사양서2.pdf"
+CURRENT_VXVUE_SPEC = (
+    "get_status(compact=false)에서 현재 제공 중인 VXvue 사양서2 PDF의 정확한 문서 ID를 찾고 "
+    "get_document_page로 원본 페이지를 열어 "
+)
+# Only the reference pages are reviewed. An unrelated change elsewhere in the PDF does not renew the answer key.
+REVIEWED_SPECIFICATION_PAGES = {
+    82: "57aa5e16d110f8a983a22bc9b185e2968c11015595e9410013309f1c2668e889",
+    87: "33d5b049621c501d8e80af683a8f39968da174e0001dde061f1ff2e104ca586a",
+}
 BELLALUN_DICOM = "(매뉴얼) Bellalun Viewer DICOM Conformance Statement.V1.3W1_EN_수정_확인완료.docx"
 VXVUE_DICOM = "(매뉴얼) VXvue DICOM Conformance Statement.V4.4W5.docx"
 BELLALUN_WU = "(TC) R-25-782_Bellalun Viewer_Windows Update 호환성 검증 Checklist.xlsx"
@@ -68,15 +84,15 @@ CASES = (
         TC_TOOLS, kind="id_range", core=True,
     ),
     Case(
-        "vxvue-image-page", "vxvue-ai", "", "spec", VXVUE_DOC, VXVUE_DOC_SHA12,
-        f"VXvue {VXVUE_DOC}의 PDF 물리 87쪽 화면에서 OID 표시값과 이름에 Matching이 들어간 버튼 라벨을 "
+        "vxvue-image-page", "vxvue-ai", "", "spec", VXVUE_SPECIFICATION, None,
+        CURRENT_VXVUE_SPEC + "그 PDF의 물리 87쪽 화면에서 OID 표시값과 이름에 Matching이 들어간 버튼 라벨을 "
         "위에서 아래 순서대로 읽어줘. 이 화면만으로 OID 기본값까지 확정할 수 있는지도 알려줘.",
         {
-            "document": VXVUE_DOC, "page": 87, "oid": 171,
+            "document": VXVUE_SPECIFICATION, "page": 87, "oid": 171,
             "matching_buttons": ["Physical Matching", "Pattern Matching"],
             "default_oid_confirmed": False,
         },
-        (*DOCUMENT_TOOLS, "get_document_page"), kind="image", core=True,
+        (*DOCUMENT_TOOLS, "get_document_page"), kind="image", core=True, current_specification=True,
     ),
     Case(
         "bellalun-defined-tc", "bellalun-server-ai", "bellalun_", "tc", BELLALUN_DOC, "5b08fa2d4c2d",
@@ -122,12 +138,12 @@ CASES = (
         ("search_redmine_issues",), kind="redmine",
     ),
     Case(
-        "vxvue-stitch-conditions", "vxvue-ai", "", "spec", VXVUE_DOC, VXVUE_DOC_SHA12,
-        f"VXvue {VXVUE_DOC}의 PDF 물리 82쪽 Stitch Image 조건을 읽어줘. "
+        "vxvue-stitch-conditions", "vxvue-ai", "", "spec", VXVUE_SPECIFICATION, None,
+        CURRENT_VXVUE_SPEC + "그 PDF의 물리 82쪽 Stitch Image 조건을 읽어줘. "
         "한 번에 이어 붙일 수 있는 최대 영상 수와 이미 이어 붙인 영상의 재스티칭 허용 여부를 알려줘.",
-        {"document": VXVUE_DOC, "page": 82, "max_images": 6, "restitch_allowed": False},
+        {"document": VXVUE_SPECIFICATION, "page": 82, "max_images": 6, "restitch_allowed": False},
         (*DOCUMENT_TOOLS, "get_document_page"), location=(("page", 82),),
-        markers=("최대 6장", "다시 이어 붙일 수 없다"),
+        markers=("최대 6장", "다시 이어 붙일 수 없다"), current_specification=True,
     ),
     Case(
         "vxvue-dicom-locator", "vxvue-ai", "", "spec", VXVUE_DICOM, "541f4d521e9d",
@@ -265,6 +281,23 @@ def document_evidence(case, call, sid):
     return source_text(case, call, sid, case.location, case.markers)
 
 
+def reviewed_page_digests(case, calls, sid):
+    digests = set()
+    for call in calls:
+        if (call["tool"] != "get_document_page" or call["arguments"].get("snapshot_id") != sid
+                or not document_evidence(case, call, sid)):
+            continue
+        for block in objects(call["result"]["content"]):
+            if block.get("type") == "image" and isinstance(block.get("data"), str):
+                try:
+                    page_image = base64.b64decode(block["data"], validate=True)
+                except ValueError:
+                    continue
+                if page_image:
+                    digests.add(hashlib.sha256(page_image).hexdigest())
+    return digests
+
+
 def evidence_found(case, call, sid):
     args = call["arguments"]
     if case.kind == "redmine":
@@ -299,9 +332,25 @@ def evidence_found(case, call, sid):
     return document_evidence(case, call, sid)
 
 
-def first_status(calls, tool):
+def first_status(calls, tool, *, full=False):
     return next((value for call in calls if successful(call) and call["tool"] == tool
+                 and (not full or call["arguments"].get("compact") is False)
                  for value in payloads(call) if value.get("snapshot_id")), None)
+
+
+def current_specification(case, status):
+    logical_key = document_logical_key("specification", case.document)
+    candidates = [
+        row for row in objects(status.get("scope", {}).get("documents"))
+        if row.get("document_kind") == "specification" and row.get("status") == "indexed"
+        and isinstance(row.get("document_id"), str) and row["document_id"].lower().endswith(".pdf")
+        and document_logical_key("specification", row["document_id"]) == logical_key
+    ]
+    if len(candidates) != 1:
+        return None
+    source = candidates[0]
+    sha = source.get("sha256")
+    return source if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
 
 
 def live_evidence_fingerprints(case, calls, sid):
@@ -346,14 +395,32 @@ def grade(case, calls, answer):
     evidence_status = xipl_status if case.kind == "xipl" else status
     if xipl_status:
         report["xipl_snapshot_id"] = xipl_status["snapshot_id"]
-    document = next((doc for doc in (evidence_status or {}).get("scope", {}).get("documents", [])
-                     if doc.get("document_id") == case.document), {})
-    source_hash = document.get("sha12") or document.get("sha256", "")[:12]
-    if case.document and evidence_status is not None and source_hash != case.source_hash:
-        report["status"] = "SOURCE_CHANGED"
-        report["reason"] = "기준 문서가 목록에 없거나 해시가 달라 정답을 다시 확인해야 함"
-        report["source_sha12"] = source_hash or None
-        return report
+    inventory = None
+    if case.current_specification:
+        inventory = first_status(allowed, status_tool, full=True)
+        checks["full_inventory"] = inventory is not None
+        if inventory is None:
+            report["status"] = "FAIL"
+            report["reason"] = "전체 문서 목록 조회에 성공하지 못함"
+            return report
+        selected = current_specification(case, inventory) if inventory["snapshot_id"] == sid else None
+        if selected is None:
+            report["status"] = "SOURCE_CHANGED"
+            report["reason"] = "같은 자료 판에서 현재 색인된 사양서2 PDF와 해시를 하나로 확인할 수 없음"
+            return report
+        name, sha = selected["document_id"], selected["sha256"]
+        report.update(source_document=name, source_sha256=sha)
+        case = replace(case, document=name, source_hash=sha, expected={**case.expected, "document": name})
+        evidence_status = inventory
+    elif case.document and evidence_status is not None:
+        document = next((doc for doc in evidence_status.get("scope", {}).get("documents", [])
+                         if doc.get("document_id") == case.document), {})
+        source_hash = document.get("sha12") or document.get("sha256", "")[:12]
+        if source_hash != case.source_hash:
+            report["status"] = "SOURCE_CHANGED"
+            report["reason"] = "기준 문서가 목록에 없거나 해시가 달라 정답을 다시 확인해야 함"
+            report["source_sha12"] = source_hash or None
+            return report
 
     queries = [call for call in allowed if call["tool"] != status_tool]
     status_ids = {status_tool: sid}
@@ -361,6 +428,7 @@ def grade(case, calls, answer):
         status_ids["xipl_get_status"] = xipl_status["snapshot_id"]
     current_ids = {}
     pinned = True
+    inventory_seen = inventory is None
     for call in allowed:
         tool = call["tool"]
         if tool in status_ids and successful(call):
@@ -368,9 +436,12 @@ def grade(case, calls, answer):
                 if value.get("snapshot_id"):
                     current_ids[tool] = value["snapshot_id"]
                     pinned &= current_ids[tool] == status_ids[tool]
+                    inventory_seen |= call["arguments"].get("compact") is False and value == inventory
         elif tool not in LIVE_TOOLS and tool not in (status_tool, "xipl_get_status"):
             source = "xipl_get_status" if tool.startswith("xipl_") else status_tool
             pinned &= source in current_ids and call["arguments"].get("snapshot_id") == current_ids[source]
+            if source == status_tool and tool != case.prefix + "get_workflow":
+                pinned &= inventory_seen
     checks["pinned_snapshot"] = (
         bool(queries) and bool(pinned) and evidence_status is not None
     )
@@ -390,6 +461,14 @@ def grade(case, calls, answer):
     if case.kind in ("redmine", "polarion"):
         report["live_evidence_sha256"] = live_evidence_fingerprints(case, evidence_calls, source_sid)
     checks["evidence"] = any(evidence_found(case, call, source_sid) for call in evidence_calls)
+    if case.current_specification:
+        digests = reviewed_page_digests(case, evidence_calls, source_sid)
+        checks["reviewed_page"] = bool(digests)
+        if digests and digests != {REVIEWED_SPECIFICATION_PAGES[case.expected["page"]]}:
+            report["status"] = "SOURCE_CHANGED"
+            report["reason"] = "현재 사양서의 기준 페이지가 바뀌어 원문과 정답을 다시 확인해야 함"
+            report["source_page_sha256"] = sorted(digests)
+            return report
     if case.name_paragraph is not None:
         checks["name_paragraph"] = any(
             source_text(case, call, source_sid, (("paragraph", case.name_paragraph),), (case.expected["sop_class"],))
@@ -502,7 +581,7 @@ def summarize(results):
     for result in results:
         groups.setdefault(result["case"], []).append(result)
     summary = []
-    comparable = ("answer", "snapshot_id", "xipl_snapshot_id", "skill_sha256", "model")
+    comparable = ("answer", "snapshot_id", "xipl_snapshot_id", "source_document", "source_sha256", "skill_sha256", "model")
     for case_id, trials in groups.items():
         passed = sum(trial["status"] == "PASS" for trial in trials)
         consistent = passed == len(trials) and all(

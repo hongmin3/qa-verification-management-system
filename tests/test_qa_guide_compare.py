@@ -99,7 +99,8 @@ def test_bridge_renders_candidate_only_and_pins_document_queries(monkeypatch):
 
     monkeypatch.setattr(guide, "rpc", upstream)
     with guide.preview_bridge(None, {}, "get_workflow", render, {"id": "fixed", "rules": "후보"},
-                              {"vxvue-ai": "fixed"}, preview_id="distinct") as bridge, httpx.Client(trust_env=False) as client:
+                              {"vxvue-ai": "fixed"}, evidence_documents=guide.EVIDENCE_DOCUMENTS,
+                              preview_id="distinct") as bridge, httpx.Client(trust_env=False) as client:
         message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
             "name": "get_workflow", "arguments": {"snapshot_id": "fixed", "section": "spec"},
         }}
@@ -123,7 +124,45 @@ def test_document_response_cannot_leak_previous_rules():
         {"document_id": document, "evidence": "필수 근거"},
         {"document_id": "removed-guide.md", "evidence": "이전 지침"},
     ]})}
-    restricted = guide.restrict_document_reply(response)
+    restricted = guide.restrict_document_reply(response, guide.EVIDENCE_DOCUMENTS)
     assert list(guide.evals.payloads(restricted))[0]["results"] == [
         {"document_id": document, "evidence": "필수 근거"},
     ]
+
+
+def test_preview_allows_current_specification_only_from_frozen_snapshot(monkeypatch):
+    document = "(사양서) VXvue 사양서2(270102).pdf"
+    old = "(사양서) VXvue 사양서2(261126).pdf"
+    seen = []
+
+    def upstream(client, config, message):
+        name = message["params"]["name"]
+        arguments = message["params"]["arguments"]
+        seen.append((name, arguments))
+        if name == "get_status":
+            result = {"snapshot_id": "fixed", "scope": {"documents": [
+                {"document_id": document, "document_kind": "specification", "status": "indexed", "sha256": "a" * 64},
+                {"document_id": old, "document_kind": "specification", "status": "archived", "sha256": "b" * 64},
+            ]}}
+        else:
+            result = {"results": [{"document_id": document}, {"document_id": old}]}
+        return {"jsonrpc": "2.0", "id": message["id"], "result": guide.workflow_result(result)}
+
+    monkeypatch.setattr(guide, "rpc", upstream)
+    snapshots = {"vxvue-ai": "fixed"}
+    documents = guide.evidence_documents_for_snapshot(None, {}, snapshots)
+    assert document in documents and old not in documents
+    assert seen == [("get_status", {"compact": False})]
+    with pytest.raises(ValueError, match="자료 판"):
+        guide.evidence_documents_for_snapshot(None, {}, {"vxvue-ai": "different"})
+
+    with guide.preview_bridge(None, {}, "get_workflow", None, {"id": "fixed"}, snapshots,
+                              evidence_documents=documents) as bridge, httpx.Client(trust_env=False) as client:
+        for variant in ("baseline", "candidate"):
+            message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "get_document", "arguments": {"snapshot_id": "fixed", "document_id": document},
+            }}
+            reply = client.post(f"{bridge}/{variant}", json=message).json()
+            assert next(guide.evals.payloads(reply))["results"] == [{"document_id": document}]
+            message["params"]["arguments"]["document_id"] = old
+            assert "error" in client.post(f"{bridge}/{variant}", json=message).json()

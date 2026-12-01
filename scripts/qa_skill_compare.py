@@ -51,8 +51,10 @@ def compare(baseline, candidate, snapshots=None):
         return report
 
     seen_snapshots = {}
+    seen_specifications = {}
     models = set()
     grouped = {}
+    specification_results = {}
     for case, phase, trial in tasks:
         rows = [stage[case.id, phase, trial] for stage in indexed]
         for side, row in zip(("baseline", "candidate"), rows):
@@ -60,6 +62,12 @@ def compare(baseline, candidate, snapshots=None):
             if row.get("status") not in ("PASS", "FAIL"):
                 problems.append(f"{side} {case.id} {phase}/{trial} 실행 결과 {row.get('status')}")
             seen_snapshots.setdefault(case.skill, set()).add(row.get("snapshot_id"))
+            if case.current_specification:
+                sources = seen_specifications.setdefault(case.document, set())
+                identity = (row.get("source_document"), row.get("source_sha256"))
+                missed_inventory = row["status"] == "FAIL" and row.get("checks", {}).get("full_inventory") is False
+                if identity != (None, None) or not missed_inventory:
+                    sources.add(identity)
             if case.kind == "xipl":
                 seen_snapshots.setdefault("xipl", set()).add(row.get("xipl_snapshot_id"))
         if case.kind in ("redmine", "polarion") and (
@@ -68,12 +76,23 @@ def compare(baseline, candidate, snapshots=None):
         ):
             problems.append(f"{case.id} 실시간 근거가 다르거나 누락됨")
         grouped.setdefault((case.id, phase), []).append(rows)
+        if case.current_specification:
+            specification_results.setdefault(case.id, []).extend(rows)
 
     if len(models) != 1 or None in models:
         problems.append("동일 모델을 확인할 수 없음")
     for library, ids in seen_snapshots.items():
         if len(ids) != 1 or None in ids or (snapshots is not None and ids != {snapshots.get(library)}):
             problems.append(f"{library} 자료 판이 다르거나 누락됨")
+    for document, sources in seen_specifications.items():
+        if len(sources) != 1 or any(not name or not digest for name, digest in sources):
+            problems.append(f"{document} 평가 기준 사양서 또는 해시가 다르거나 누락됨")
+
+    for case_id, attempts in specification_results.items():
+        if all(row["status"] == "FAIL" for row in attempts):
+            reason = ("현재 사양서의 원문과 채점 기준을 확인하세요." if all(row.get("source_sha256") for row in attempts)
+                      else "전체 목록 조회 여부와 평가 결과를 확인하세요.")
+            problems.append(f"{case_id} 양쪽 평가 모두 실패. {reason}")
 
     for (case_id, phase), trials in grouped.items():
         before, after = (sum(rows[index]["status"] == "PASS" for rows in trials) for index in range(2))

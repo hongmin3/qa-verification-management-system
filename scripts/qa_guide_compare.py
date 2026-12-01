@@ -32,7 +32,7 @@ from scripts import qa_skill_compare as gate, qa_skill_eval as evals
 LIBRARIES = {"VXvue": "vxvue-ai", "Bellalun Viewer": "bellalun-server-ai"}
 RULE_KINDS = {"qa_rules", "instruction_prompt", "skill_instruction"}
 PREVIEW_TOOLS = {tool for case in evals.CASES for tool in case.tools}
-EVIDENCE_DOCUMENTS = {case.document for case in evals.CASES if case.document}
+EVIDENCE_DOCUMENTS = {case.document for case in evals.CASES if case.document and not case.current_specification}
 DOCUMENT_QUERIES = {"get_document", "get_document_page", "search_documents", "find_testcases"}
 
 
@@ -166,7 +166,24 @@ def workflow_result(value):
     return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": False}
 
 
-def restrict_document_reply(reply):
+def evidence_documents_for_snapshot(client, config, snapshots):
+    reply = rpc(client, config, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "get_status", "arguments": {"compact": False},
+    }})
+    status = next(evals.payloads(reply), None)
+    if not status or status.get("snapshot_id") != snapshots["vxvue-ai"]:
+        raise ValueError("현재 VXvue 사양서를 비교 시작 때 확인한 자료 판에서 찾을 수 없습니다.")
+    documents = set(EVIDENCE_DOCUMENTS)
+    current_cases = {case.document: case for case in evals.CASES if case.current_specification}
+    for case in current_cases.values():
+        source = evals.current_specification(case, status)
+        if source is None:
+            raise ValueError("현재 색인된 VXvue 사양서2 PDF와 해시를 하나로 확인할 수 없습니다.")
+        documents.add(source["document_id"])
+    return documents
+
+
+def restrict_document_reply(reply, evidence_documents):
     """Keep QA policy input on the workflow tool in both arms."""
     if not isinstance(reply, dict) or not isinstance(reply.get("result"), dict):
         return reply
@@ -179,7 +196,7 @@ def restrict_document_reply(reply):
         for field in ("results", "documents", "matched_documents"):
             if isinstance(value.get(field), list):
                 value[field] = [item for item in value[field] if isinstance(item, dict)
-                                and item.get("document_id") in EVIDENCE_DOCUMENTS]
+                                and item.get("document_id") in evidence_documents]
         block["text"] = json.dumps(value, ensure_ascii=False)
     return reply
 
@@ -215,7 +232,7 @@ def renderer(client, config, product, before):
 
 
 @contextmanager
-def preview_bridge(client, config, tool, render, candidate, snapshots, *, preview_id=None):
+def preview_bridge(client, config, tool, render, candidate, snapshots, *, evidence_documents, preview_id=None):
     token = secrets.token_urlsafe(24)
     library_status = {sid: status for library, status in gate.STATUS_TOOLS.items() if (sid := snapshots.get(library))}
     cached = {}
@@ -260,7 +277,7 @@ def preview_bridge(client, config, tool, render, candidate, snapshots, *, previe
                     if name not in PREVIEW_TOOLS:
                         raise ValueError("평가에 허용한 읽기 도구만 사용할 수 있습니다.")
                     document_query = name.removeprefix("bellalun_").removeprefix("xipl_") in DOCUMENT_QUERIES
-                    if document_query and args.get("document_id") and args["document_id"] not in EVIDENCE_DOCUMENTS:
+                    if document_query and args.get("document_id") and args["document_id"] not in evidence_documents:
                         raise ValueError("평가의 지정 근거 문서만 조회할 수 있습니다.")
                     if "snapshot_id" in args:
                         status = ("bellalun_get_status" if name.startswith("bellalun_") else
@@ -277,7 +294,7 @@ def preview_bridge(client, config, tool, render, candidate, snapshots, *, previe
                     else:
                         reply = read_evidence(name, message)
                         if document_query:
-                            reply = restrict_document_reply(reply)
+                            reply = restrict_document_reply(reply, evidence_documents)
                 elif method in ("initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list"):
                     reply = rpc(client, config, message)
                     if method == "tools/list":
@@ -333,6 +350,7 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
     library = LIBRARIES[product]
     with httpx.Client(timeout=40, follow_redirects=False, trust_env=False) as client:
         snapshots = gate.capture_snapshots(client, mcp)
+        evidence_documents = evidence_documents_for_snapshot(client, mcp, snapshots)
         sid = snapshots[library]
         baseline = read_operating_inputs(server, product, sid)
         committed = read_operating_inputs(server, product) if operating is None else operating
@@ -347,7 +365,8 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
         tool, render = renderer(client, mcp, product, before)
         skills = gate.download_baseline(client, server)
         preview_id = secrets.token_hex(16)
-        with preview_bridge(client, mcp, tool, render, after, snapshots, preview_id=preview_id) as bridge:
+        with preview_bridge(client, mcp, tool, render, after, snapshots,
+                            evidence_documents=evidence_documents, preview_id=preview_id) as bridge:
             tasks = [(case, phase, trial, variant) for case, phase, trial in gate.matrix()
                      for variant in ("baseline", "candidate")]
 
