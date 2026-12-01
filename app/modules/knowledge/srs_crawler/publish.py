@@ -417,6 +417,10 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
     requested = _external_path(_filesystem_path(knowledge_folder).resolve())
     with _publish_lock(requested, lock_timeout):
         # 잠근 실물 경로만 쓴다. 기다리는 동안 그 경로가 다른 폴더를 가리키게 됐으면 배포하지 않는다.
+        # 폴더를 만들기 전에도 확인해 바뀐 위치에 빈 폴더를 남기지 않는다.
+        current = _external_path(_filesystem_path(requested).resolve())
+        if os.path.normcase(str(current)) != os.path.normcase(str(requested)):
+            raise OSError(f'잠금을 기다리는 동안 배포 폴더 위치가 바뀌었습니다: {requested} -> {current}')
         _filesystem_path(requested).mkdir(parents=True, exist_ok=True)
         knowledge_folder = _external_path(_filesystem_path(requested).resolve(strict=True))
         if os.path.normcase(str(knowledge_folder)) != os.path.normcase(str(requested)):

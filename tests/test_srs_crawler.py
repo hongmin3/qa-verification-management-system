@@ -1581,6 +1581,31 @@ def test_knowledge_folder_retargeted_while_waiting_for_lock_is_not_published(tmp
     assert sorted(p.name for p in (tmp_path / 'physical-moved').iterdir()) == [old.name]
 
 
+def test_missing_knowledge_folder_is_not_created_when_parent_is_retargeted_while_waiting(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 없던 지식 폴더의 상위가 대기 중 다른 곳을 가리키게 되면 어디에도 폴더를 만들지 않는다."""
+    from contextlib import contextmanager
+    publish = module('publish')
+    parent = tmp_path / 'parent'
+    parent.mkdir()
+    other = tmp_path / 'other'
+    other.mkdir()
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    lock = publish._publish_lock
+
+    @contextmanager
+    def retarget_after_lock(folder, timeout):
+        with lock(folder, timeout):
+            parent.rename(tmp_path / 'parent-moved')
+            _junction(parent, other)
+            yield
+
+    monkeypatch.setattr(publish, '_publish_lock', retarget_after_lock)
+    with pytest.raises(OSError, match='바뀌었습니다'):
+        publish.archive_and_publish(knowledge_folder=parent / 'knowledge', generated_pdfs=[new], file_date='261201')
+    assert not list(other.iterdir())
+    assert not list((tmp_path / 'parent-moved').iterdir())
+
+
 @pytest.mark.parametrize('timeout, accepted', [(300, True), (300.1, False)])
 def test_publication_wait_is_capped_at_five_minutes(tmp_path, timeout, accepted):
     publish = module('publish')
