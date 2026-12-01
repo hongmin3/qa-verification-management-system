@@ -6,6 +6,7 @@ from typing import Any
 import yaml
 from app.core.config import get_settings
 from app.core.product_config import load_product_config
+from .util import validate_replace_pattern
 
 @dataclass
 class ProjectSpec:
@@ -84,6 +85,11 @@ def load_config(root: Path | None = None, *, profile: str = '') -> Config:
     validation = raw.get('validation', {})
     render = raw.get('render', {})
     folder_name = f'srs_crawler/{profile}' if profile else 'srs_crawler'
+    publish_pattern = raw.get('publish_pattern', '(사양서)*.pdf')
+    try:
+        validate_replace_pattern(publish_pattern)
+    except ValueError as exc:
+        raise ConfigError(f'publish_pattern 설정이 잘못되었습니다. {exc}') from exc
     return Config(
         host=host.rstrip('/'), token=token,
         verify_ssl=bool(settings.get('daily_qa.polarion.verify_ssl', True)),
@@ -102,7 +108,8 @@ def load_config(root: Path | None = None, *, profile: str = '') -> Config:
         require_all_pdfs=bool(validation.get('require_all_pdfs', True)),
         known_problem_srs=render.get('known_problem_srs', []),
         pdf_timeout_seconds=int(render.get('pdf_timeout_seconds', 300)), raw=raw,
-        collection_scope=raw.get('collection_scope', ''), publish_pattern=raw.get('publish_pattern', '(사양서)*.pdf'),
+        collection_scope=raw.get('collection_scope', ''), publish_pattern=publish_pattern,
+        # 프로필이 달라도 같은 지식 폴더에 배포하므로 모든 프로필이 같은 잠금 폴더를 쓴다.
     )
 
 

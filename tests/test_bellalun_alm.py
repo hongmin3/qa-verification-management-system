@@ -38,7 +38,9 @@ def test_livedoc_and_target_version_both_define_the_production_export():
     assert stats.expected_total == 1 and not stats.errors
 
 
-def test_scoped_publication_keeps_legacy_and_other_version(tmp_path):
+def test_scoped_publication_keeps_legacy_and_other_version(tmp_path, monkeypatch):
+    from app.modules.knowledge.srs_crawler import publish
+    monkeypatch.setattr(publish, '_default_lock_dir', lambda: tmp_path / 'locks')
     folder = tmp_path / 'knowledge'
     folder.mkdir()
 
