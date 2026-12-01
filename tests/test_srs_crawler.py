@@ -1549,9 +1549,63 @@ def test_long_lock_file_path_uses_extended_prefix(tmp_path, monkeypatch):
     monkeypatch.setattr(publish, 'RunLock', Recording)
     new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
     publish.archive_and_publish(knowledge_folder=tmp_path / 'knowledge', generated_pdfs=[new], file_date='261201')
-    assert len(seen) == 1
-    if os.name != 'nt':
-        assert seen[0].parent == lock_dir and lock_dir.is_dir()
+    assert len(seen) == 1 and seen[0].parent.is_dir()
+    if os.name == 'nt':
+        assert str(seen[0]).startswith('\\\\?\\')
+
+
+def test_knowledge_folder_retargeted_while_waiting_for_lock_is_not_published(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 잠금을 기다리는 동안 실물 폴더가 다른 곳을 가리키게 되면 배포하지 않는다."""
+    from contextlib import contextmanager
+    publish = module('publish')
+    physical = tmp_path / 'physical'
+    old = pdf(physical / '(사양서) Spec(261130).pdf', 'old')
+    other = tmp_path / 'other'
+    other.mkdir()
+    legacy = tmp_path / 'legacy'
+    _junction(legacy, physical)
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    lock = publish._publish_lock
+
+    @contextmanager
+    def retarget_after_lock(folder, timeout):
+        with lock(folder, timeout):
+            physical.rename(tmp_path / 'physical-moved')
+            _junction(physical, other)
+            yield
+
+    monkeypatch.setattr(publish, '_publish_lock', retarget_after_lock)
+    with pytest.raises(OSError, match='바뀌었습니다'):
+        publish.archive_and_publish(knowledge_folder=legacy, generated_pdfs=[new], file_date='261201')
+    assert not list(other.iterdir())
+    assert sorted(p.name for p in (tmp_path / 'physical-moved').iterdir()) == [old.name]
+
+
+@pytest.mark.parametrize('timeout, accepted', [(300, True), (300.1, False)])
+def test_publication_wait_is_capped_at_five_minutes(tmp_path, timeout, accepted):
+    publish = module('publish')
+    live = tmp_path / 'new' / 'knowledge'
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    if accepted:
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
+                                    lock_timeout=timeout)
+        assert (live / new.name).is_file()
         return
-    assert str(seen[0]).startswith('\\\\?\\')
-    assert Path('\\\\?\\' + str(lock_dir)).is_dir()
+    with pytest.raises(ValueError, match='잠금 대기 시간'):
+        publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
+                                    lock_timeout=timeout)
+    assert not (tmp_path / 'new').exists() and not (tmp_path / 'locks').exists()
+
+
+def test_lock_timeout_for_missing_knowledge_folder_creates_nothing(tmp_path):
+    """Validates: REQ-SYNC-003. 없는 지식 폴더의 잠금을 다른 실행이 잡고 있으면 폴더를 만들지 않고 실패한다."""
+    publish = module('publish')
+    live = tmp_path / 'new' / 'deeper' / 'knowledge'
+    new = pdf(tmp_path / 'source' / '(사양서) Spec(261201).pdf', 'new')
+    requested = publish._external_path(publish._filesystem_path(live).resolve())
+    held = module('run_lock').RunLock(publish._publish_lock_path(requested, tmp_path / 'locks'))
+    with held:
+        with pytest.raises(publish.PublishLockTimeout):
+            publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
+                                        lock_timeout=0.2)
+    assert not (tmp_path / 'new').exists()

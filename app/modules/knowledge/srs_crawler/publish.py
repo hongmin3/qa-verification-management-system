@@ -405,7 +405,8 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
     if knowledge_folder is None or not generated_pdfs:
         raise ValueError('배포 폴더와 PDF가 필요합니다.')
     validate_replace_pattern(replace_pattern)
-    validate_timeout(lock_timeout)
+    if validate_timeout(lock_timeout) > PUBLISH_LOCK_TIMEOUT_SECONDS:
+        raise ValueError(f'잠금 대기 시간은 {PUBLISH_LOCK_TIMEOUT_SECONDS:g}초를 넘을 수 없습니다: {lock_timeout!r}')
     if len(file_date) != 6 or not file_date.isascii() or not file_date.isdecimal():
         raise ValueError('안전한 배포 날짜가 필요합니다.')
     names = [p.name.casefold() for p in generated_pdfs]
@@ -415,8 +416,11 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
     # 잠금 위치 검사와 잠금을 마친 뒤에만 없던 지식 폴더를 만든다.
     requested = _external_path(_filesystem_path(knowledge_folder).resolve())
     with _publish_lock(requested, lock_timeout):
-        _filesystem_path(knowledge_folder).mkdir(parents=True, exist_ok=True)
-        knowledge_folder = _external_path(_filesystem_path(knowledge_folder).resolve(strict=True))
+        # 잠근 실물 경로만 쓴다. 기다리는 동안 그 경로가 다른 폴더를 가리키게 됐으면 배포하지 않는다.
+        _filesystem_path(requested).mkdir(parents=True, exist_ok=True)
+        knowledge_folder = _external_path(_filesystem_path(requested).resolve(strict=True))
+        if os.path.normcase(str(knowledge_folder)) != os.path.normcase(str(requested)):
+            raise OSError(f'잠금을 기다리는 동안 배포 폴더 위치가 바뀌었습니다: {requested} -> {knowledge_folder}')
         knowledge_id = _path_identity(knowledge_folder)
         with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
             return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,

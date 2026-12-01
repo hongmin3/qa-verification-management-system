@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="botyard render-spec-html v8">
 <meta name="spec-html-renderer" content="v8">
-<meta name="spec-source-sha256" content="5d64cf6327d4e3490499858344722349b0b6c61108dbdafd4268677f479c7c23">
+<meta name="spec-source-sha256" content="e370e7119498de7294d8dcb26c11862bc563b0163aff5ee1f8dd9f9cfc50dd83">
 <title>QA 검증 관리 시스템 사양서</title>
 <style>:root{--bg:#f7f8fa;--panel:#fff;--text:#1d2330;--muted:#5d6678;--line:#e2e6ee;--accent:#2f6fde;--code:#f1f3f7;
 --req:#2f6fde;--nfr:#8a4fd8;--test:#15907a;--draft:#8a93a6;--implemented:#c98a12;--verified:#1f9d55;--deprecated:#c2413a;--active:#2f6fde;
@@ -9620,7 +9620,7 @@ python scripts/backup_data.py --verify backups/qa-backup-YYYYMMDDTHHMMSSZ.zip
 <ul>
 <li><span class="hist">2026-12-01 SRS 배포 겹침 방지와 복구 보강</span> <a class="idref" href="#REQ-SYNC-003">REQ-SYNC-003</a>: 같은 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>에 배포하는 실행은 배포 잠금으로 한 번에 하나만 배포·완료본 공개·복구를 한다. 두 Bellalun 프로필이 겹쳐도 앞 실행의 복구가 뒤 실행의 파일을 지우지 않는다.</li>
 <li><span class="hist">2026-12-01 SRS 배포 겹침 방지와 복구 보강</span> <a class="idref" href="#REQ-SYNC-003">REQ-SYNC-003</a>: 잠금 파일은 프로젝트의 <code>output/logs/srs_crawler/publish-locks/</code> 한 곳에 둔다. 모든 프로필과 직접 <span class="term" title="도구 실행 시도 한 번. 업무 ID가 없으면 호출로만 센다" tabindex="0">호출</span>이 같이 쓰며 위치는 지정할 수 없다. 이 위치가 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span> 자신·그 안·그 부모이면 거부하고, 거부되면 없던 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>도 만들지 않는다. 잠금 기준은 Windows 경로 비교(대소문자만 무시)를 따른다.</li>
-<li><span class="hist">2026-12-01 SRS 배포 겹침 방지와 복구 보강</span> <a class="idref" href="#REQ-SYNC-003">REQ-SYNC-003</a>: 다른 실행과 겹치면 최대 5분 기다리고, 그래도 풀리지 않으면 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>를 건드리지 않고 실패한다. 겹친 경우가 아닌 잠금 오류(POSIX의 <code>EACCES</code> 포함)는 기다리지 않고 바로 알린다. 대기 시간은 0 이상의 유한한 값만 받고, 기한을 넘겨 자지 않으며 기한 직전에 한 번 더 시도한다. 대기 중 중단돼도 잠금 파일 핸들을 닫는다.</li>
+<li><span class="hist">2026-12-01 SRS 배포 겹침 방지와 복구 보강</span> <a class="idref" href="#REQ-SYNC-003">REQ-SYNC-003</a>: 다른 실행과 겹치면 최대 5분 기다리고, 그래도 풀리지 않으면 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>를 건드리지 않고 실패한다. 겹친 경우가 아닌 잠금 오류(POSIX의 <code>EACCES</code> 포함)는 기다리지 않고 바로 알린다. 대기 시간은 0 이상의 유한한 값만 받고, 기한을 넘겨 자지 않으며 기한 직전에 한 번 더 시도한다. 대기 중 중단돼도 잠금 파일 핸들을 닫는다. 대기 시간은 5분을 넘게 줄 수 없고, 기다리는 동안 잠근 실물 폴더가 다른 곳을 가리키게 되면 배포하지 않는다.</li>
 <li><span class="hist">2026-12-01 SRS 배포 겹침 방지와 복구 보강</span> <a class="idref" href="#REQ-SYNC-003">REQ-SYNC-003</a>: 기본 프로필도 설정의 <span class="term" title="같은 논리 문서의 새 파일을 등록하고, 새 파일이 문제없이 등록된 뒤에 이전 등록을 분석 대상에서 빼는 일이다" tabindex="0">교체</span> 패턴(<code>publish_pattern</code>)을 적용한다. 현재 기본 프로필의 패턴은 <code>(사양서)*.pdf</code>라 운영 동작은 같다.</li>
 <li><span class="hist">2026-12-01 SRS 배포 겹침 방지와 복구 보강</span> <a class="idref" href="#REQ-SYNC-003">REQ-SYNC-003</a>: 복구 중 지우려고 옮긴 <span class="term" title="목록에서 숨기도록 상태를 바꾸는 것이다. 파일과 이력은 지우지 않는다. 상태 값은 archived 다" tabindex="0">보관</span> 폴더가 다른 폴더로 바뀌어 있었으면 원래 이름으로 되돌린다. 그 이름이 이미 차 있으면 덮어쓰지 않고 준비 폴더에 남긴다.</li>
 <li><span class="hist">2026-12-01 SRS 배포 겹침 방지와 복구 보강</span> <a class="idref" href="#REQ-SYNC-003">REQ-SYNC-003</a>: <span class="term" title="같은 논리 문서의 새 파일을 등록하고, 새 파일이 문제없이 등록된 뒤에 이전 등록을 분석 대상에서 빼는 일이다" tabindex="0">교체</span> 패턴(<code>publish_pattern</code>)에 <code>/</code>, <code>\</code>, <code>:</code>, <code>**</code>가 있거나 비었거나 <code>.</code>·<code>..</code>이면 파일을 바꾸기 전에 설정 오류로 끝낸다. Windows와 다른 OS가 하위 폴더 파일을 다르게 고르던 차이를 없앴다.</li>
@@ -9654,7 +9654,8 @@ python scripts/backup_data.py --verify backups/qa-backup-YYYYMMDDTHHMMSSZ.zip
 배포 전에 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>의 배포 잠금을 얻는다. 잠금은 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>의 실물 경로마다 하나다. Windows에서는 대소문자만 다른 경로도 같은 잠금을 쓴다.
 <ul>
 <li>잠금 파일은 프로젝트의 <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span>기 로그 폴더 <code>output/logs/srs_crawler/publish-locks/</code>에 둔다. 모든 프로필과 직접 <span class="term" title="도구 실행 시도 한 번. 업무 ID가 없으면 호출로만 센다" tabindex="0">호출</span>이 이 한 곳을 쓰며, 잠금 위치는 따로 지정할 수 없다. <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>와 그 부모에는 잠금 파일을 만들지 않는다. 이 위치가 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span> 자신·그 안·그 부모이면 파일을 만들기 전에 거부한다. <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>가 없으면 잠금을 얻은 뒤에 만든다.</li>
-<li>다른 실행이 같은 폴더에 배포 중이면 최대 5분 기다린다. 그래도 끝나지 않으면 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>를 건드리지 않고 실패로 끝낸다.</li>
+<li>다른 실행이 같은 폴더에 배포 중이면 최대 5분 기다린다. 그래도 끝나지 않으면 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>를 건드리지 않고 실패로 끝낸다. 대기 시간은 5분보다 길게 줄 수 없다.</li>
+<li>잠금은 <span class="term" title="QA 가 사양서·매뉴얼·TC·QA 규칙 최신본을 모아 두는 담당자 PC 의 폴더" tabindex="0">지식 폴더</span>의 실물 경로로 건다. 기다리는 동안 그 경로가 다른 폴더를 가리키게 되면 배포하지 않고 실패한다.</li>
 <li>다른 실행이 잡고 있어서가 아닌 잠금 오류(예: 디스크 입출력 오류)는 기다리지 않고 그 오류로 바로 실패한다.</li>
 <li>대소문자 구분은 Windows 경로 비교 방식을 따른다. <code>Straße</code>와 <code>Strasse</code>처럼 글자가 다른 이름은 다른 폴더로 본다.</li>
 <li>잠금은 완료본 공개(5단계)와 실패 복구가 끝날 때까지 유지한다.</li>
