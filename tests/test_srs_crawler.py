@@ -341,6 +341,18 @@ def test_collect_schedule_runs_after_10am_and_syncs_right_after():
     assert "-At '11:00'" in script and '-Trigger $almTrigger' in script
 
 
+def test_vxportview_schedule_is_separate_from_vxvue_collect():
+    """Validates: REQ-SYNC-003. VXPortView 수집은 별도 예약으로 매일 돌고 VXvue 예약(QA_SRS_Collect)을 바꾸지 않는다."""
+    from pathlib import Path
+    script = (Path(__file__).resolve().parents[1] / 'scripts' / 'install_vxportview_srs_schedule.ps1').read_text(encoding='utf-8-sig')
+    assert "$TaskName = 'QA_SRS_Collect_VXPortView'" in script
+    assert "QA_SRS_Collect'" not in script.replace("QA_SRS_Collect_VXPortView'", '')
+    assert '--profile vxportview' in script and 'sync_vxvue_spec' not in script
+    assert "-Daily -At '10:40'" in script and "Delay = 'PT30M'" in script
+    settings = next(line for line in script.splitlines() if line.strip().startswith('$settings = New-ScheduledTaskSettingsSet'))
+    assert '-RestartCount 3' in settings and '-StartWhenAvailable' in settings and '-MultipleInstances IgnoreNew' in settings
+
+
 def _tree(folder):
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob('*') if p.is_file()}
 
@@ -1157,7 +1169,7 @@ def test_replace_pattern_must_name_files_directly_inside_knowledge_folder(tmp_pa
 
 
 @pytest.mark.parametrize('filename', ['srs-crawler.yaml', 'srs-crawler-bellalun-1.0.12.yaml',
-                                      'srs-crawler-bellalun-2.0.0.yaml'])
+                                      'srs-crawler-bellalun-2.0.0.yaml', 'srs-crawler-vxportview.yaml'])
 def test_configured_replace_patterns_are_valid(filename):
     import yaml
     publish = module('publish')
@@ -1634,3 +1646,48 @@ def test_lock_timeout_for_missing_knowledge_folder_creates_nothing(tmp_path):
             publish.archive_and_publish(knowledge_folder=live, generated_pdfs=[new], file_date='261201',
                                         lock_timeout=0.2)
     assert not (tmp_path / 'new').exists()
+
+
+def test_profile_knowledge_folder_overrides_product_config(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. VXPortView 프로필은 제품 설정 없이 지식 폴더를 직접 정하고 출력 경로를 따로 쓴다."""
+    import yaml
+    real = (Path(__file__).resolve().parents[1] / 'config' / 'srs-crawler-vxportview.yaml').read_text(encoding='utf-8')
+    raw = yaml.safe_load(real)
+    assert raw['projects'][0]['query'] == 'type:srs AND NOT HAS_VALUE:resolution'
+    folder = tmp_path / 'vxportview-knowledge'
+    raw['knowledge_folder'] = str(folder)
+    config = _profile_settings(tmp_path, monkeypatch, {
+        'srs-crawler-vxportview.yaml': yaml.safe_dump(raw, allow_unicode=True)})
+    called = []
+    monkeypatch.setattr(config, 'load_product_config', lambda slug: called.append(slug))
+    cfg = config.load_config(profile='vxportview')
+    assert called == []
+    assert cfg.knowledge_folder == folder
+    assert cfg.base_dir == tmp_path / 'output' / 'srs_crawler' / 'vxportview'
+    assert cfg.snapshots_dir == tmp_path / 'data' / 'srs_crawler' / 'vxportview' / 'snapshots'
+    assert [p.id for p in cfg.projects] == ['VXPortView']
+
+
+def test_profile_knowledge_folder_must_be_absolute(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 상대 경로 지식 폴더는 설정 오류로 끝낸다."""
+    config = _profile_settings(tmp_path, monkeypatch, {
+        'srs-crawler-rel.yaml': 'projects:\n  - id: Demo\nknowledge_folder: "relative/folder"\n'})
+    with pytest.raises(config.ConfigError, match='knowledge_folder'):
+        config.load_config(profile='rel')
+
+
+def test_vxportview_pattern_keeps_onenote_spec(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. VXPortView ALM 판 배포는 이전 ALM 판만 교체하고 OneNote 판은 그대로 둔다."""
+    import yaml
+    raw = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config' / 'srs-crawler-vxportview.yaml')
+                         .read_text(encoding='utf-8'))
+    engine, cfg, _ = pipeline_fixture(tmp_path, monkeypatch)
+    onenote = pdf(cfg.knowledge_folder / '(사양서) VXPortView SRS(261208).pdf', 'onenote')
+    kept = onenote.read_bytes()
+    old_alm = pdf(cfg.knowledge_folder / '(사양서) VXPortView ALM 사양서(261208).pdf', 'old alm')
+    cfg.publish_pattern = raw['publish_pattern']
+    result = engine.run(cfg)
+    assert result['status'] == 'SUCCESS'
+    assert onenote.read_bytes() == kept
+    assert not old_alm.exists()
+    assert result['deployment']['retained'] == [old_alm.name]

@@ -18,7 +18,7 @@ def main(argv=None):
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--from-snapshot', metavar='YYYY-MM-DD')
     parser.add_argument('--no-publish', action='store_true')
-    parser.add_argument('--profile', choices=['bellalun-1.0.12', 'bellalun-2.0.0'], default='')
+    parser.add_argument('--profile', choices=['bellalun-1.0.12', 'bellalun-2.0.0', 'vxportview'], default='')
     parser.add_argument('--knowledge-root', type=Path)
     args = parser.parse_args(argv)
     try:

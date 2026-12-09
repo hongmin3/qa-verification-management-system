@@ -78,8 +78,15 @@ def load_config(root: Path | None = None, *, profile: str = '') -> Config:
     if not projects:
         raise ConfigError('수집할 projects가 없습니다.')
     partition = raw.get('partition', {})
-    product = load_product_config(raw.get('product_slug', 'vxvue'))
-    folder = product.knowledge_source.dir if product else ''
+    # 프로필의 knowledge_folder가 제품 설정의 지식 폴더를 덮어쓴다. 웹 앱 제품 목록에 올리지 않는
+    # 제품(VXPortView)은 제품 설정 없이 이 값만 둔다. 상대 경로는 받지 않는다.
+    folder = raw.get('knowledge_folder') or ''
+    if folder:
+        if not Path(folder).is_absolute():
+            raise ConfigError('프로필의 knowledge_folder는 절대 경로여야 합니다.')
+    else:
+        product = load_product_config(raw.get('product_slug', 'vxvue'))
+        folder = product.knowledge_source.dir if product else ''
     if not folder:
         raise ConfigError('제품의 knowledge_source.dir 설정이 필요합니다.')
     validation = raw.get('validation', {})

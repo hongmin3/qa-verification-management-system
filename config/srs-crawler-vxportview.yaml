@@ -1,0 +1,17 @@
+# VXPortView SRS. 질의는 ALM의 VXPortView SRS 목록 화면 필터(미해결 SRS)와 같다.
+# 제품 설정(config/products)을 만들지 않고 지식 폴더를 직접 적는다. 서버 Knowledge 동기화 대상이 아니다.
+product_slug: vxportview
+knowledge_folder: "C:/Automation/projects/product-qa-automation/products/vxportview/지식문서"
+projects:
+  - id: VXPortView
+    query: "type:srs AND NOT HAS_VALUE:resolution"
+    fetch_comments: true
+content:
+  field_priority: [descriptionKR, description]
+partition:
+  single_file_projects:
+    - project_id: VXPortView
+      file_key: vxportview
+      display_name: VXPortView ALM 사양서
+publish_pattern: "(사양서) VXPortView ALM 사양서(*).pdf"
+collection_scope: "VXPortView 프로젝트에서 Resolution이 비어 있는 SRS 전체입니다."

@@ -1,5 +1,11 @@
 # 변경 이력
 
+## 2026-12-09 VXPortView SRS 매일 수집
+
+- REQ-SYNC-003: VXPortView 프로필(`vxportview`)을 더했다. ALM VXPortView 프로젝트에서 Resolution이 비어 있는 SRS를 수집해 `(사양서) VXPortView ALM 사양서(YYMMDD).pdf`로 제품 자동화 저장소의 VXPortView 지식 폴더에 배포한다. 같은 폴더의 OneNote 판 사양서는 교체 대상이 아니다.
+- REQ-SYNC-003: 프로필이 지식 폴더를 `knowledge_folder`(절대 경로)로 직접 정할 수 있다. 이 값이 있으면 제품 설정의 지식 폴더 대신 쓴다. VXPortView는 제품 설정이 없어 웹 앱 제품 목록과 서버 지식 동기화에 생기지 않는다.
+- REQ-SYNC-003: VXPortView 수집은 별도 예약 `QA_SRS_Collect_VXPortView`(매일 10:40, 로그온 30분 뒤)로 돈다. 등록은 `scripts/install_vxportview_srs_schedule.ps1`가 하며 VXvue 예약은 바꾸지 않는다.
+
 ## 2026-12-01 VXvue 회귀시험 사양서 선택
 
 - REQ-VXVUECHATBOT-026: 이미지 페이지와 Stitch Image 사례가 운영 서버에서 현재 색인된 VXvue 사양서2 PDF를 읽는다. 대상 문서를 하나로 확인할 수 없거나 시험에 쓰는 기준 페이지가 바뀌면 평가를 보류한다.
