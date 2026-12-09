@@ -285,15 +285,17 @@ def _with_mail_base(snapshots: SnapshotStore, rows: list, base) -> tuple[list, s
 
 
 def build_change_report(cfg, snapshots: SnapshotStore, since: str, until: str, *, intel=None, noise_patterns=(),
-                        schedule: dict | None = None, mail_base: dict | None = None) -> ChangeReport:
+                        schedule: dict | None = None, mail_base: dict | None = None, srs_only: bool = False) -> ChangeReport:
     """`mail_base` 는 자동 메일만 넘기는 메일 기준 기록 경로(`{"issues": Path, "srs": Path}`)다."""
     if schedule is None:
         from app.modules.daily_qa.scheduled_jobs import schedule_settings
         schedule = schedule_settings()
     intel = intel or cfg.intelligence
     report = ChangeReport(cfg.product, since, until)
-    loaded: dict[str, list[tuple[str, list[dict], dict]]] = {}
+    loaded: dict[str, list[tuple[str, list[dict], dict]]] = {"issues": [], "srs": []}
     for kind, key in ((KIND_ISSUES, "issues"), (KIND_SRS, "srs")):
+        if srs_only and kind == KIND_ISSUES:
+            continue
         paths = snapshots.between(kind, since, until)
         loaded[key] = [(path.stem, snapshots.load(path) or [], snapshots.meta(path)) for path in paths]
         loaded[key], note = _with_mail_base(snapshots, loaded[key], (mail_base or {}).get(key))

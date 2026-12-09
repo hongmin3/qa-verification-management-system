@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="botyard render-spec-html v8">
 <meta name="spec-html-renderer" content="v8">
-<meta name="spec-source-sha256" content="15ad7ebbf50f54e27bbdaf5f76d7c8d9d3045de61e3a446816e6b9af969e5ebf">
+<meta name="spec-source-sha256" content="f4eb91cb370c2b2df6dc0e65a6bdb31628b25726190959d19d56c2999cfaa12d">
 <title>QA 검증 관리 시스템 사양서</title>
 <style>:root{--bg:#f7f8fa;--panel:#fff;--text:#1d2330;--muted:#5d6678;--line:#e2e6ee;--accent:#2f6fde;--code:#f1f3f7;
 --req:#2f6fde;--nfr:#8a4fd8;--test:#15907a;--draft:#8a93a6;--implemented:#c98a12;--verified:#1f9d55;--deprecated:#c2413a;--active:#2f6fde;
@@ -17619,8 +17619,9 @@ CATEGORY는 프로젝트 전체에서 이 <span class="term" title="한 제품 �
 <section class="card kind-req" id="REQ-ALMCHG-004">
 <h3><span class="idtag">REQ-ALMCHG-004</span> 변경 리포트 메일</h3>
 <div class="card-meta"><span class="meta"><b>참조됨</b> <a class="idref" href="#REQ-ALMCHG-001">REQ-ALMCHG-001</a>, <a class="idref" href="#REQ-ALMCHG-002">REQ-ALMCHG-002</a>, <a class="idref" href="#REQ-ALMCHG-003">REQ-ALMCHG-003</a>, <a class="idref" href="#REQ-QAINTEL-038">REQ-QAINTEL-038</a>, <a class="idref" href="#TEST-ALMCHG-004">TEST-ALMCHG-004</a>, <a class="idref" href="#TEST-ALMCHG-006">TEST-ALMCHG-006</a></span></div>
-<details class="history"><summary>변경 이력 10</summary>
+<details class="history"><summary>변경 이력 11</summary>
 <ul>
+<li><span class="hist">2026-12-09 VXPortView SRS 변경 메일</span> <a class="idref" href="#REQ-ALMCHG-004">REQ-ALMCHG-004</a>: <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span>별로 <span class="term" title="서버가 발급한 업무 UUID 또는 실제 웹 작업에 연결된 단위" tabindex="0">업무</span>일 자동 변경 리포트 메일을 켜고 끌 수 있다. VXPortView는 같은 예약에서 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span>만 <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span>해 변경 메일을 보내며, <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span> <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span>과 AI 분석을 건너뛴다.</li>
 <li><span class="hist">2026-10-20 미병합 작업 master 통합</span> <a class="idref" href="#REQ-ALMCHG-004">REQ-ALMCHG-004</a>: 변경 리포트 자동 메일의 발송 시각·가린 수신 주소·Message-ID를 실행 <span class="term" title="그날 저장한 SRS 스냅샷과 이슈 스냅샷이다(REQ-QAINTEL-003, REQ-QAINTEL-004). 날짜마다 하나다" tabindex="0">기록</span>과 로그에서 확인할 수 있게 했다. 건수 제한 없이 모든 작성자의 변경을 싣는 동작은 유지한다.</li>
 <li><span class="hist">2026-10-20 변경 리포트 메일의 50건 제한 삭제</span> <a class="idref" href="#REQ-ALMCHG-004">REQ-ALMCHG-004</a>: 변경 리포트 메일이 기간에 바뀐 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span>와 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span> 를 모두 싣는다. 전에는 구획마다 50건까지만 싣고 나머지는 &quot;나머지 &lt;n&gt;건은 화면에서 보기&quot;로 넘겼다. 50건을 먼저 자른 뒤 작성자별로 묶었기 때문에, 2026-10-20 메일에서는 한 작성자의 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span> 13건 중 8건이 빠졌다. 이제 작성자 묶음마다 그 작성자의 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span>가 모두 실린다. 설정 <code>daily_qa.change_report.max_items</code> 는 없앴다.</li>
 <li><span class="hist">2026-10-19 master 통합과 운영 백업 시각 정리</span> <a class="idref" href="#REQ-ALMCHG-004">REQ-ALMCHG-004</a>: 월요일 변경 리포트 메일 시험이 작성일(10-16)에만 통과하던 문제를 고쳤다. 기대 기간을 저장된 <span class="term" title="그날 저장한 SRS 스냅샷과 이슈 스냅샷이다(REQ-QAINTEL-003, REQ-QAINTEL-004). 날짜마다 하나다" tabindex="0">기록</span>의 <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span> 시각에서 읽는다. <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span> 동작은 바뀌지 않았다.</li>
@@ -17659,7 +17660,7 @@ CATEGORY는 프로젝트 전체에서 이 <span class="term" title="한 제품 �
 </ul>
 </li>
 <li>아래 구획대로 HTML 본문과 글 본문을 함께 만든다.</li>
-<li>기간에 바뀐 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span>와 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span> 를 모두 싣는다. 건수로 자르지 않는다.
+<li>기간에 바뀐 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span>와 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span> 를 모두 싣는다. 건수로 자르지 않는다. 자동 메일을 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span> 전용으로 지정한 <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span>은 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span>만 <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span>하고, <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span>별 이전 <span class="term" title="그날 저장한 SRS 스냅샷과 이슈 스냅샷이다(REQ-QAINTEL-003, REQ-QAINTEL-004). 날짜마다 하나다" tabindex="0">기록</span>과 비교해 변경을 보낸다. 이 실행에서는 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span> <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span>, AI 분석과 별도 요약 메일을 생략한다.
 이유: 건수로 자르면 같은 작성자의 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span> 가운데 일부만 메일에 남는다. 2026-10-20 메일은 71건 가운데 50건만 실려 한 작성자의 <span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span> 13건 중 8건이 빠졌다.
 </li>
 <li><span class="term" title="Polarion 에 등록된 결함·문의 작업 항목 하나다. 번호는 VP-1234 같은 모양이다" tabindex="0">이슈</span>를 작성자별로 묶는다.
@@ -17742,8 +17743,12 @@ SRS: 신규 &lt;n&gt; · 수정 &lt;n&gt; · 조회에서 빠짐 &lt;n&gt;
 <tbody>
 <tr><td><code>daily_qa.change_report.enabled</code></td><td><code>true</code></td><td>자동 변경 리포트 메일을 보낼지. 화면의 수동 메일은 이 값과 상관없다</td></tr>
 <tr><td><code>daily_qa.change_report.send_when_empty</code></td><td><code>true</code></td><td>변경이 없는 날에도 &quot;변경 없음&quot; 메일을 보낼지. <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span>이 돌았다는 것을 알리기 위한 값이다</td></tr>
+<tr><td><code>daily_qa.change_report.products.&lt;제품 코드&gt;.enabled</code></td><td><code>true</code></td><td>해당 <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span>의 자동 변경 리포트 메일을 보낼지. 공통 발송 설정이 꺼져 있으면 보내지 않는다.</td></tr>
+<tr><td><code>daily_qa.change_report.products.&lt;제품 코드&gt;.srs_only</code></td><td><code>false</code></td><td><span class="term" title="서버가 발급한 업무 UUID 또는 실제 웹 작업에 연결된 단위" tabindex="0">업무</span>일 예약에서 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span>만 <span class="term" title="지식 폴더의 최신 자산을 data/product_knowledge/&lt;slug&gt;/ 로 복사하고 텍스트를 뽑는 일이다" tabindex="0">수집</span>해 알린다. 수동 점검과 수동 메일은 기존 범위를 사용한다.</td></tr>
 </tbody>
 </table></div>
+<p><span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span> 알림 전용 <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span>의 ALM 프로젝트와 조회 범위는 <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span>별 메일 설정의 alm에 적을 수 있다. 이 설정은 <span class="term" title="서버가 발급한 업무 UUID 또는 실제 웹 작업에 연결된 단위" tabindex="0">업무</span>일 메일에 쓰는 <span class="term" title="문서를 묶는 가장 위 단위다. 예: VXvue. 화면 이름은 Products 다" tabindex="0">제품</span> 연결을 정한다.</p>
+<p><span class="term" title="서버가 발급한 업무 UUID 또는 실제 웹 작업에 연결된 단위" tabindex="0">업무</span>일 04:00(한국 시간) 예약에서 VXPortView는 <span class="term" title="소프트웨어 요구사항 사양 항목 하나. Polarion 의 Work Item 이며 VP-1234 모양의 번호를 갖는다" tabindex="0">SRS</span> 변경 메일을 보낸다. VXvue의 자동 변경 리포트 메일은 끈다. 수신자는 기존 변경 리포트와 같다.</p>
 </div></section>
 <section class="field"><h4>안 될 때</h4><div class="field-body">
 <div class="table-wrap"><table>

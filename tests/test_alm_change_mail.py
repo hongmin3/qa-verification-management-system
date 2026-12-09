@@ -100,6 +100,63 @@ def test_comment_author_and_time_without_comment_body(tmp_path):
     assert "10-17(토) 08:30  댓글 추가 · 이영희" in text
 
 
+def test_srs_only_collects_and_reports_without_issues_or_ai(tmp_path, monkeypatch):
+    from app.modules.daily_qa import automation_policy, pipeline
+
+    h = make(tmp_path, change_report=ChangeReportSettings(srs_only=True))
+    cfg = replace(h.cfg, product="VXPortView")
+    h.cfg = cfg
+    assert automation_policy.scheduled_trigger(cfg, h.store, {"enabled": True}, FRI.date()) == "collect"
+    assert not automation_policy.catchup_allowed(cfg, h.store, {"enabled": True})
+    monkeypatch.setattr(pipeline._Run, "_collect_issues",
+                        lambda *_: pytest.fail("SRS 알림에서 이슈를 수집했습니다."))
+    h.run(FRI, trigger="collect")
+    h.srs = [srs_item("VP-10", "01-01", "목록 개정")]
+    h.run(MON, trigger="collect")
+
+    assert not h.calls and not h.summary_sent
+    assert len(change_mails(h)) == 2
+    subject, text, html, _ = change_mails(h)[-1]
+    assert "VXPortView" in subject and "SRS 1건" in subject
+    assert "VP-10" in text and "VP-100" not in text + html
+    assert "수집 실패" not in subject
+    assert not snapshots.for_settings(cfg).between(KIND_ISSUES, "2026-10-16", "2026-10-19")
+
+
+def test_change_mail_product_switches_respect_global_disable():
+    from app.modules.daily_qa.settings import _change_report
+
+    values = {"daily_qa.change_report.products.vxvue.enabled": False,
+              "daily_qa.change_report.products.vxportview.srs_only": True}
+    assert not _change_report(values.get, "vxvue").enabled
+    assert _change_report(values.get, "vxportview") == ChangeReportSettings(srs_only=True)
+    assert _change_report(values.get, "xipl") == ChangeReportSettings()
+    values["daily_qa.change_report.enabled"] = False
+    assert not _change_report(values.get, "vxportview").enabled
+
+
+def test_srs_mail_uses_its_polarion_project_without_knowledge_registration(tmp_path):
+    from app.core.config import Secrets, Settings
+    from app.modules.daily_qa.settings import load
+
+    settings = Settings(root=tmp_path, secrets=Secrets(), raw={"daily_qa": {
+        "polarion": {"project_id": "VXvue"},
+        "change_report": {"products": {"vxportview": {
+            "srs_only": True,
+            "alm": {
+                "project_id": "VXPortView",
+                "queries": {"srs": "type:srs AND NOT HAS_VALUE:resolution"},
+                "fields": {"srs": {"description": ["descriptionKR", "description"]}},
+            },
+        }}},
+    }})
+    cfg = load(settings, "VXPortView")
+    assert cfg.change_report.srs_only
+    assert cfg.polarion.project_id == "VXPortView"
+    assert cfg.polarion.srs_query == "type:srs AND NOT HAS_VALUE:resolution"
+    assert cfg.product_profile.srs_fields["description"] == ("descriptionKR", "description")
+
+
 def test_same_day_rerun_sends_one_mail(tmp_path):
     h = make(tmp_path)
     h.run(FRI, trigger="collect")
@@ -204,11 +261,12 @@ def test_test_mail_kind_change_report(monkeypatch):
     assert "VP-<번호>" in text and CLOSING in text
 
 
-def test_settings_defaults_and_config():
-    from app.modules.daily_qa.settings import load
+def test_repository_uses_vxportview_for_srs_change_mail():
+    from app.modules.daily_qa.settings import configured_products, load
 
-    cfg = load()
-    assert cfg.change_report == ChangeReportSettings(enabled=True, send_when_empty=True)
+    assert "VXPortView" in configured_products()
+    assert load(product="VXvue").change_report == ChangeReportSettings(enabled=False)
+    assert load(product="VXPortView").change_report == ChangeReportSettings(srs_only=True)
 
 
 @pytest.mark.parametrize("trigger", ["scheduled", "collect"])

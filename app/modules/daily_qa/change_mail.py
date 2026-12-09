@@ -220,6 +220,8 @@ def keep_mail_base(cfg, snapshots, run_date: str) -> None:
     from app.modules.daily_qa.snapshots import KIND_ISSUES, KIND_SRS
 
     for kind, key in ((KIND_ISSUES, "issues"), (KIND_SRS, "srs")):
+        if cfg.change_report.srs_only and kind == KIND_ISSUES:
+            continue
         source = snapshots.directory(kind) / f"{run_date}.json"
         if not source.is_file():
             continue
@@ -234,9 +236,11 @@ def compose_for_period(cfg, store, snapshots, since: str, until: str, *,
                        mail_base: dict | None = None) -> tuple[str, str, str, ChangeReport]:
     """저장된 기록만 읽어 기간의 변경 리포트 메일을 만든다. 자동·수동 메일이 같이 쓴다.
     `mail_base` 는 자동 메일만 넘긴다(메일 기준 기록, REQ-ALMCHG-004)."""
-    report = build_change_report(cfg, snapshots, since, until, mail_base=mail_base)
+    srs_only = mail_base is not None and cfg.change_report.srs_only
+    report = build_change_report(cfg, snapshots, since, until, mail_base=mail_base, srs_only=srs_only)
+    state = {"label": "SRS 알림 전용", "deferred": 0} if srs_only else ai_state(store, cfg)
     subject, text, html = build_change_email(
-        report, product=cfg.product, page_url=page_url(cfg, cfg.product, since, until), ai_state=ai_state(store, cfg),
+        report, product=cfg.product, page_url=page_url(cfg, cfg.product, since, until), ai_state=state,
         times=period_times(snapshots, report))
     return subject, text, html, report
 

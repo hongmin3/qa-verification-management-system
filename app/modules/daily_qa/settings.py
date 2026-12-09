@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.core.product_config import ProductConfig
 from app.core.config import Settings, get_settings
 from app.core.claude_cli import resolve_command
 from app.modules.daily_qa.product_adapter import ProductProfile, build_profile, load_profile, slug_of
@@ -68,6 +69,7 @@ class ChangeReportSettings:
 
     enabled: bool = True
     send_when_empty: bool = True
+    srs_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -222,10 +224,14 @@ def _flag(value, default: bool) -> bool:
     return default if value is None else bool(value)
 
 
-def _change_report(get) -> ChangeReportSettings:
+def _change_report(get, slug: str) -> ChangeReportSettings:
+    prefix = f"daily_qa.change_report.products.{slug}"
     return ChangeReportSettings(
-        enabled=_flag(get("daily_qa.change_report.enabled", True), True),
-        send_when_empty=_flag(get("daily_qa.change_report.send_when_empty", True), True))
+        enabled=_flag(get("daily_qa.change_report.enabled", True), True)
+        and _flag(get(f"{prefix}.enabled", True), True),
+        send_when_empty=_flag(get("daily_qa.change_report.send_when_empty", True), True),
+        srs_only=_flag(get(f"{prefix}.srs_only", False), False),
+    )
 
 
 def _intelligence(get) -> IntelligenceSettings:
@@ -257,7 +263,12 @@ def load(settings: Settings | None = None, product: str | None = None) -> DailyQ
         "srs_query": str(get("daily_qa.polarion.srs_query", "type:srs") or "type:srs"),
         "issue_query": str(get("daily_qa.polarion.issue_query", "type:issue") or "type:issue"),
     }
-    profile = load_profile(chosen, settings.root, fallback)
+    mail_alm = get(f"daily_qa.change_report.products.{slug_of(chosen)}.alm")
+    if mail_alm is not None:
+        profile = build_profile(ProductConfig.model_validate({"product": chosen, "alm": mail_alm}),
+                                chosen, settings.root, fallback)
+    else:
+        profile = load_profile(chosen, settings.root, fallback)
     # 메일을 받는 사람의 브라우저가 여는 주소다. 앱의 루프백 주소(app_self_url)는 쓸 수 없다.
     review_base = str(get("daily_qa.review_base_url", "") or "").strip()
     return DailyQaSettings(
@@ -297,5 +308,5 @@ def load(settings: Settings | None = None, product: str | None = None) -> DailyQ
         profile=profile,
         legacy_product=legacy,
         intelligence=_intelligence(get),
-        change_report=_change_report(get),
+        change_report=_change_report(get, profile.slug),
     )

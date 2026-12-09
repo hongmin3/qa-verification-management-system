@@ -1,5 +1,9 @@
 # 변경 이력
 
+## 2026-12-09 VXPortView SRS 변경 메일
+
+- REQ-ALMCHG-004: 제품별로 업무일 자동 변경 리포트 메일을 켜고 끌 수 있다. VXPortView는 같은 예약에서 SRS만 수집해 변경 메일을 보내며, 이슈 수집과 AI 분석을 건너뛴다.
+
 ## 2026-12-09 VXPortView SRS 매일 수집
 
 - REQ-SYNC-003: VXPortView 프로필(`vxportview`)을 더했다. ALM VXPortView 프로젝트에서 Resolution이 비어 있는 SRS를 수집해 `(사양서) VXPortView ALM 사양서(YYMMDD).pdf`로 제품 자동화 저장소의 VXPortView 지식 폴더에 배포한다. 같은 폴더의 OneNote 판 사양서는 교체 대상이 아니다.

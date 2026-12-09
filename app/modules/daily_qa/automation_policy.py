@@ -67,11 +67,14 @@ def is_business_day(cfg, schedule: dict, day: date) -> bool:
 
 def scheduled_trigger(cfg, store, schedule: dict, day: date) -> str:
     """업무일에 띄울 실행 종류. AI 분석일이면 `scheduled`, 아니면 수집만 하는 `collect`."""
+    if cfg.change_report.srs_only:
+        return "collect"
     return "scheduled" if is_schedule_day(cfg, store, schedule, day) else "collect"
 
 
 def catchup_allowed(cfg, store, schedule: dict) -> bool:
-    return bool(cfg.enabled and schedule.get("enabled", True) and get_policy(store, cfg.slug)["mode"] == "daily")
+    return bool(not cfg.change_report.srs_only and cfg.enabled and schedule.get("enabled", True)
+                and get_policy(store, cfg.slug)["mode"] == "daily")
 
 
 def next_run(cfg, store, schedule: dict, moment: datetime) -> datetime | None:

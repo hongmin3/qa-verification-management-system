@@ -451,11 +451,15 @@ class _Run:
         self.change_mail: dict | None = None
         #: 실행을 시작할 때 저장해 둔 가장 최근 사용률. 메일의 "실행 전 값"이다 (REQ-QAINTEL-048). 못 읽으면 값 없음.
         self.usage_before = _saved_usage_reading()
-        self.collection_only = (cfg.savings_enabled and trigger == 'prepare' and not on_demand) or trigger == 'collect'
+        self.srs_only = (cfg.change_report.srs_only and trigger in ("scheduled", "collect")
+                         and not (on_demand or selection_id or issue_audit or since or until))
+        self.collection_only = self.srs_only or (cfg.savings_enabled and trigger == 'prepare' and not on_demand) or trigger == 'collect'
         #: 수집만 하는 실행(REQ-ALMCHG-001)이 AI 분석을 하지 않는 까닭. 분석 실행이면 빈 값.
         self.collect_reason = ''
         self.deferred_events = 0
-        if trigger == 'collect':
+        if self.srs_only:
+            self.collect_reason = 'srs_only'
+        elif trigger == 'collect':
             self.collect_reason = 'policy_off' if automation_policy.get_policy(store, cfg.slug)['mode'] == 'off' else 'weekly_not_due'
         if analysis_scope not in ('all', 'spec', 'issues'):
             raise ValueError('알 수 없는 분석 범위입니다.')
@@ -562,6 +566,12 @@ class _Run:
         self._preflight()
         client = self._client() if self.until is None else self._stored_only()
         srs = self._collect_srs(client)
+        if self.srs_only:
+            self._persist(srs, None)
+            self._send_change_mail()
+            self.stages["collect_issues"] = _stage("skipped", "SRS 변경 메일 전용 실행")
+            self.stages["AI"] = _stage("skipped", "SRS 변경 메일 전용 실행")
+            return self._finish()
         issues = self._collect_issues(client)
         tc_rows = self._tc_index()
         self._persist(srs, issues)
@@ -640,7 +650,7 @@ class _Run:
                 except (OSError, UnicodeError, ValueError):
                     self.rules_state.ok = False
                     self.rules_state.reason = '사용자 지침 또는 QA 규칙 원문을 읽지 못했습니다.'
-        collect = self.trigger == 'collect'   # 수집만 하는 실행은 AI 전용 점검(규칙·한도·작업 폴더)을 보지 않는다 (REQ-ALMCHG-001)
+        collect = self.trigger == 'collect' or self.srs_only   # 수집만 하는 실행은 AI 전용 점검(규칙·한도·작업 폴더)을 보지 않는다 (REQ-ALMCHG-001)
         if not self.rules_state.ok and not collect:
             self.ai_block = "rules"
         self.claude_login = None
@@ -944,7 +954,8 @@ class _Run:
                 self.change_mail["reason"] = "오늘 이미 변경 리포트 메일을 보냈습니다."
                 return
             url = change_mail.page_url(cfg, cfg.product, since or self.run_date, self.run_date)
-            failed = any((self.stages.get(name) or {}).get("status") in ("failed", "skipped") for name in ("collect_srs", "collect_issues"))
+            required = ("collect_srs",) if self.srs_only else ("collect_srs", "collect_issues")
+            failed = any((self.stages.get(name) or {}).get("status") in ("failed", "skipped") for name in required)
             if failed:
                 subject, text, body = change_mail.build_change_failure_email(cfg.product, self.stages, kind="collect_failed", url=url)
             elif not since:
@@ -1833,8 +1844,9 @@ class _Run:
         return {"stages": self.stages, "status": "CANCELLED", "summary": summary, "rules_warning": ""}
 
     def _collected(self) -> bool:
-        """SRS·이슈 수집이 모두 성공했는가. 건너뛴 수집은 변경을 확인하지 못한 것이다 (REQ-QAINTEL-007 순서 2)."""
-        return all(self.stages.get(key, {}).get("status") == "ok" for key in ("collect_srs", "collect_issues"))
+        """이번 실행에 필요한 수집이 모두 성공했는가."""
+        required = ("collect_srs",) if self.srs_only else ("collect_srs", "collect_issues")
+        return all(self.stages.get(key, {}).get("status") == "ok" for key in required)
 
     def _remaining_audit(self, refresh: bool = False) -> list[dict]:
         """아직 끝나지 않은 점검 대상 (REQ-QAINTEL-030 순서 5)."""

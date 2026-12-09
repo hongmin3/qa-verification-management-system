@@ -214,9 +214,9 @@ daily_qa:
   enabled: true
   # 제품 목록이 없을 때의 제품, 개편 전 기록(product 빈 값)의 제품.
   product: "VXvue"
-  # 예약·대시보드에 올릴 제품 목록. 제품마다 config/products/<slug>.yaml 의 alm·qa_intelligence 가 있어야 한다.
+  # 예약·대시보드에 올릴 제품 목록. SRS 알림 전용 제품의 ALM 설정은 아래 change_report에 둘 수 있다.
   # 비우면 product 하나만 돈다. 예: products: ["VXvue", "Bellalun Viewer"]
-  # products: ["VXvue"]
+  products: ["VXvue", "VXPortView"]
   # ALM-QA-Automation 사양서 자동화의 과거 SRS 스냅샷 (scripts/import_alm_srs_history.py, REQ-QAINTEL-029).
   # 그 도구가 있는 PC 에서만 쓴다. 서버에는 가져온 결과(data/daily_qa/snapshots/<slug>/srs/)를 둔다.
   alm_history:
@@ -236,6 +236,15 @@ daily_qa:
     enabled: true
     # 변경이 없는 날에도 "변경 없음" 메일을 보낼지(수집이 돌았다는 알림).
     send_when_empty: true
+    products:
+      vxvue: {enabled: false}
+      vxportview:
+        srs_only: true
+        alm:
+          project_id: VXPortView
+          queries: {srs: "type:srs AND NOT HAS_VALUE:resolution"}
+          fields:
+            srs: {legacy_id: oldId, description: [descriptionKR, description], is_category: isCategory}
   # Claude 가 읽고 쓰는 격리 폴더. **반드시 저장소 밖**이어야 한다 (NFR-SEC-001).
   # 저장소 안이면 저장소의 개발용 CLAUDE.md/AGENTS.md 가 함께 읽혀 실행이 거부된다.
   # 빈 값이면 사용자 홈의 ~/.qa-daily-workspace 를 쓴다.
