@@ -1,5 +1,12 @@
 # 진행 상태
 
+## 2026-12-10 VXPortView 사양서 세트 (REQ-SYNC-003)
+
+- 지시: 변경 리포트 메일 시점에 SRS 변경분에 맞는 최신 판을 PDF와 md로 VXPortView 지식문서에 넣고, PC가 꺼져 있었으면 켜진 뒤 가장 빠르게 한다.
+- 구현: Markdown 생성(`markdown_export.py`), 세트 배포(`publish.py`의 동반 파일), 재사용·사양 동일 판정(`pipeline.py`), 프로필 `export_markdown`·`reuse_after`, 설치 스크립트의 평일 04:00 일정.
+- 시험: 수집기 시험 180건 통과, 1건 건너뜀. 실제 ALM 135건을 임시 지식 폴더에 수집해 PDF 220쪽·md·`srs-export.json` 생성, 이전 PDF 보관, 재실행 재사용을 확인했다. 변경분은 Codex·agy·Claude Opus 교차 검토를 받아 지적을 반영했다.
+- 남은 일: 예약 재등록(관리자 권한 필요), 운영 지식문서에 실제 배포, 제품 저장소의 하네스(`read_spec.py`)와 TC 영향 검토 도구.
+
 ## 2026-12-09 VXPortView SRS 변경 메일 (REQ-ALMCHG-004)
 
 - 운영 QA Agent의 업무일 04:00(KST) 예약에 VXPortView SRS 변경 메일을 켰다. VXvue의 자동 변경 리포트 메일은 껐고, 기존 수신자 한 명과 자동 점검 설정은 유지했다.

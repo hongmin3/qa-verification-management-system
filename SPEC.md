@@ -136,7 +136,7 @@ PC 예약과 앱 내장 예약은 한국 시간이다. 서버 cron 은 서버 �
 | 5분마다 (로그인 중) | 담당자 PC 작업 스케줄러(`Bellalun_SharedKnowledge_Request`) | Bellalun 화면 요청 업로드(`scripts/sync_bellalun_shared.py --only-when-requested`) | 서버에 남은 수집 요청(화면 등록·교체, `지금 수집`)이 있을 때만 공통 지침을 내보내고 서버 화면 등록본을 내려받은 뒤 지식 폴더를 올린다. 요청이 없으면 묻기만 하고 끝난다. 매일 업로드는 10:10 예약(`Bellalun_SharedKnowledge_Sync`)이 한다 | 서버 `/knowledge/products/bellalun-viewer`, PC `data/knowledge_retry/` | 화면 상태 표시 | REQ-KNOW-024, REQ-BELLALUNSHARED-001 |
 | 10:00 (평일) | 담당자 PC 작업 스케줄러(`Redmine 24시간 알림 자동화`) | Redmine 알림. 다른 저장소 redmine-handler-notifier 의 기능 | 마지막 알림 뒤에 바뀐 Open 이슈를 담당자별로 모은다. 월요일에는 전체 Open 이슈를 모은다 | 그 저장소의 `logs/` | 켜 두었을 때만 Teams 메시지 | 이 저장소 밖 |
 | 10:20 (평일), 로그온 15분 뒤 | 담당자 PC 작업 스케줄러(`QA_SRS_Collect`) | SRS 수집·PDF 배포(`scripts/collect_srs_spec.py`) 뒤 사양서 동기화(`scripts/sync_vxvue_spec.py`) | Polarion SRS를 수집하고 PDF를 만든다. 최종 경로의 읽기·페이지·해시를 검사한 뒤 지식 폴더와 동기화 완료본에 놓는다. 이어서 같은 작업의 두 번째 동작이 새 사양서 PDF 를 서버에 등록하고 이전 판을 지운다. 그날 완료본이 있으면 다시 수집하지 않는다 | `output/srs_crawler/`, 지식 폴더, 서버 Knowledge 목록, `output/logs/sync_vxvue_spec.log` | 분석·메일은 기존 QA Agent가 담당 | REQ-SYNC-003, REQ-SYNC-001 |
-| 10:40 (매일), 로그온 30분 뒤 | 담당자 PC 작업 스케줄러(`QA_SRS_Collect_VXPortView`) | VXPortView SRS 수집·PDF 배포(`scripts/collect_srs_spec.py --profile vxportview`) | ALM VXPortView 프로젝트에서 Resolution이 비어 있는 SRS를 수집해 PDF를 만들고 제품 자동화 저장소의 VXPortView 지식 폴더에 배포한다. 서버에는 올리지 않는다. 그날 완료본이 있으면 다시 수집하지 않는다 | `output/srs_crawler/vxportview/`, `data/srs_crawler/vxportview/snapshots/`, VXPortView 지식 폴더 | 없음 | REQ-SYNC-003 |
+| 04:00 (평일), 로그온 5분 뒤 | 담당자 PC 작업 스케줄러(`QA_SRS_Collect_VXPortView`) | VXPortView SRS 수집·세트 배포(`scripts/collect_srs_spec.py --profile vxportview`) | ALM VXPortView 프로젝트에서 Resolution이 비어 있는 SRS를 수집해 PDF·Markdown·`srs-export.json` 한 세트를 만들고 제품 자동화 저장소의 VXPortView 지식 폴더에 배포한다. 사양이 그대로면 파일을 바꾸지 않는다. 서버에는 올리지 않는다. 그날 04:00 이후 완료본이 있으면 다시 수집하지 않는다. PC가 꺼져 있었으면 켜진 뒤 가장 빠르게 돈다 | `output/srs_crawler/vxportview/`, `data/srs_crawler/vxportview/snapshots/`, VXPortView 지식 폴더 | 없음 | REQ-SYNC-003 |
 
 ```flow
 04:00 서버: QA Intelligence Agent 일일 점검 -> Polarion 직접 조회 -> 스냅샷 비교·변경 이벤트 -> 바뀐 것만 분석 -> 요약 메일
@@ -6956,7 +6956,7 @@ python scripts/sync_vxvue_spec.py [--target-url http://<서버 주소>:24357] [-
 
 **하는 일** 담당자 PC가 Polarion SRS를 직접 수집해 사양서 PDF를 만들고, 읽을 수 있는 최신본을 지식 폴더와 동기화 출력에 배포한다. 다른 저장소의 코드나 설정에 의존하지 않는다.
 
-**언제** 평일 10:20 과 로그온 15분 뒤에 PC 작업 `QA_SRS_Collect`가 `scripts/collect_srs_spec.py`를 실행한다. VXPortView는 별도 작업 `QA_SRS_Collect_VXPortView`가 매일 10:40 과 로그온 30분 뒤에 `--profile vxportview`로 실행한다(`scripts/install_vxportview_srs_schedule.ps1`로 등록). VXvue 작업과 실행 시간 제한·실행 결과를 나누려고 따로 둔다. PC가 꺼져 놓친 실행은 사용 가능한 시점에 만회한다. 작업이 시작에 실패하면(예: PC 재시작 중) 10분 뒤 다시 시도하고, 최대 3번까지 한다. 운영 전환은 실제 수집·배포·서버 읽기를 확인한 뒤 한다.
+**언제** 평일 10:20 과 로그온 15분 뒤에 PC 작업 `QA_SRS_Collect`가 `scripts/collect_srs_spec.py`를 실행한다. VXPortView는 별도 작업 `QA_SRS_Collect_VXPortView`가 평일 04:00 과 로그온 5분 뒤에 `--profile vxportview`로 실행한다(`scripts/install_vxportview_srs_schedule.ps1`로 등록). 04:00 은 운영 QA Agent가 변경 리포트 메일을 보내는 시각과 같다. PC가 꺼져 있었으면 켜진 뒤 가장 빠르게 돈다. VXvue 작업과 실행 시간 제한·실행 결과를 나누려고 따로 둔다. PC가 꺼져 놓친 실행은 사용 가능한 시점에 만회한다. 작업이 시작에 실패하면(예: PC 재시작 중) 10분 뒤 다시 시도하고, 최대 3번까지 한다. 운영 전환은 실제 수집·배포·서버 읽기를 확인한 뒤 한다.
 
 **입력** 기존 `POLARION_HOST`·`POLARION_TOKEN` 비밀 설정, `config/srs-crawler.yaml`의 프로젝트·본문 필드·문서 분할 구성, 제품 설정의 지식 폴더.
 
@@ -6965,6 +6965,38 @@ python scripts/sync_vxvue_spec.py [--target-url http://<서버 주소>:24357] [-
 > **예시** VXPortView 프로필(`vxportview`)은 제품 설정을 만들지 않고 지식 폴더를 직접 적는다. 그래서 웹 앱의 제품 목록과 서버 지식 동기화에 VXPortView가 생기지 않는다.
 
 이유: 제품 설정 파일이 있으면 웹 앱과 서버 동기화가 그 제품을 대상으로 삼는다. VXPortView는 PC의 TC 작업에만 사양서가 필요하다.
+
+**VXPortView 사양서 세트** 프로필에 `export_markdown: true`가 있으면 PDF와 같은 수집 기록으로 Markdown과 내보내기 기록(`srs-export.json`)을 함께 만든다. 세 파일은 한 세트다. 다른 프로필은 PDF만 만든다.
+
+| 파일 | 내용 |
+|---|---|
+| `(사양서) VXPortView ALM 사양서(YYMMDD).pdf` | 기존과 같은 PDF |
+| `(사양서) VXPortView ALM 사양서(YYMMDD).md` | SRS 한 건마다 제목 한 줄(`## SRS 30`, `### SRS 30-50`, `#### SRS 30-50-10`)과 본문. 제목 끝에 항목 번호를 `(VP-100)`처럼 적는다. 이미지는 `[이미지: 파일명]`으로 바꾼다. 취소선은 `~~글~~`로 둔다. |
+| `srs-export.json` | 판 날짜(`edition`), 두 파일의 SHA-256(`sha256`), 수집 시각(`collected_at`, KST), 수집 건수(`srs_count`) |
+
+- 같은 기록에서 만들며, PDF를 변환하지 않는다. 날짜 이름은 PDF와 같다.
+- Markdown에는 날짜·실행 번호·이미지 폴더 경로처럼 실행마다 달라지는 값을 넣지 않는다. 사양이 같으면 바이트도 같다.
+- `##` 절마다 본문 글이 하나라도 있어야 한다. 하나도 없으면 배포하지 않고 실패로 끝낸다. 모듈 제목만 있고 하위 SRS에 본문이 있는 절은 정상이다.
+- 이미 놓인 Markdown과 새 Markdown의 바이트가 같으면 파일을 바꾸지 않는다. PDF도 다시 만들지 않는다. 실행은 성공으로 끝나고 실행 기록에 `unchanged`로 남는다.
+
+> **예시** 12월 9일 판은 `(사양서) VXPortView ALM 사양서(261209).pdf`, 같은 이름의 `.md`, `srs-export.json`이 지식 폴더에 한 번에 놓인다. 12월 10일에 사양이 그대로면 세 파일은 12월 9일 이름으로 남는다.
+
+이유: 하네스(`read_spec.py`)와 TC 영향 검토 도구가 사람이 읽는 PDF 대신 글을 직접 읽으려면 Markdown이 필요하다. 사양이 같은 날 새 이름으로 바꾸면 `_이전판`이 매일 쌓이고 제품의 지식 목록 대조가 매일 어긋난다.
+
+**세트 교체** 세 파일은 함께 바뀐다. PDF만 새 판이고 Markdown은 옛 판인 상태를 남기지 않는다.
+
+1. 새 세트를 준비 폴더에서 모두 만들고 각 파일을 읽어 검사한다.
+2. 교체할 이전 세트(PDF, Markdown, `srs-export.json`)를 복구 사본으로 떠 두고 `_이전판/<배포 날짜>-<식별자>/`에 함께 보관한다.
+3. 새 세 파일을 놓고 최종 경로에서 다시 읽어 크기·해시를 확인한다. 하나라도 틀리면 이전 세트로 모두 되돌린다.
+
+> **예외** 교체 패턴은 PDF와 Markdown 이름에만 맞고, OneNote 판(`(사양서) VXPortView SRS(...)`)과 지식 폴더의 다른 파일은 건드리지 않는다. `srs-export.json`은 지식 폴더 바로 아래의 것만 세트로 본다. `_이전판` 안의 같은 이름 파일은 그대로 둔다.
+
+**완료본 다시 쓰기 조건** 같은 날 완료본이 있어도 다음 중 하나면 다시 수집한다.
+
+- 완료 기록에 Markdown과 `srs-export.json`이 없거나, 지식 폴더·공개 폴더의 세 파일 중 하나가 기록과 다르다.
+- 완료본의 수집 시각이 그날 04:00(KST) 이전이고 지금이 04:00 이후다. 03:00에 로그온해 받은 것만으로 04:00 판을 대신하지 않는다.
+
+> **예시** 03:05 로그온 수집으로 완료본이 생겼다. 04:00 정기 실행은 04:00 이전 수집이라 다시 수집한다. 오전 10:00에 켜서 04:00 몫을 만회한 뒤 5분 뒤 로그온 실행은 완료본을 재사용한다.
 
 **순서**
 
@@ -10101,6 +10133,8 @@ python -m pytest tests/test_vxvue_spec_sync.py -q
 ### TEST-SYNC-003
 
 REQ-SYNC-003을 `tests/test_srs_crawler.py`와 `tests/srs_crawler/`의 합성 자료로 검사한다. 실행 번호만 다른 이미지 경로의 본문은 렌더링 문제 기록이 유효한지, 실패 manifest에 `error_detail`이 남는지, 예약 설치 스크립트가 시작 실패 재시도(10분, 3번), 평일 10:20·로그온 15분 뒤 실행, 수집 뒤 동기화 동작, 옛 03:30 동기화 끄기, 이슈 수집 11:00 을 설정하는지도 본다.
+
+VXPortView 세트(TEST-SYNC-003)는 다음을 합성 자료로 검사한다. Markdown이 제목 규격(`## SRS 30`, `(VP-100)`)·취소선·표·이미지 대체 문구를 쓰고 실행마다 같은 바이트인지, 세 파일이 한 번에 놓이고 이전 세트가 함께 보관되는지, 최종 검사 실패 때 세 파일이 모두 이전 세트로 돌아오는지, OneNote 판과 다른 파일이 그대로인지, 사양이 같으면 파일과 `_이전판`이 그대로인지, 완료본에 Markdown이 없거나 04:00 이전에 만든 것이면 다시 수집하는지, 본문 없는 `##` 절이 있으면 배포하지 않는지를 본다. 예약 설치 스크립트는 평일 04:00·로그온 5분 뒤 실행과 시작 실패 재시도를 설정하는지도 본다.
 
 최종 PDF 손상·잘못된 PDF·완료본 공개 실패 때 이전 파일을 복구하는지, 제한된 임시 폴더를 사용하지 않는지, OS 잠금과 강제 재수집·미배포 실행·부분 수집 기록이 맞는지 본다. 통합 worker로 HTML을 PDF로 만들고 본문을 읽는다.
 

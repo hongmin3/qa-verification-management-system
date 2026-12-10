@@ -348,9 +348,9 @@ def test_vxportview_schedule_is_separate_from_vxvue_collect():
     assert "$TaskName = 'QA_SRS_Collect_VXPortView'" in script
     assert "QA_SRS_Collect'" not in script.replace("QA_SRS_Collect_VXPortView'", '')
     assert '--profile vxportview' in script and 'sync_vxvue_spec' not in script
-    assert "-Daily -At '10:40'" in script and "Delay = 'PT30M'" in script
+    assert "-Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At '04:00'" in script and "Delay = 'PT5M'" in script
     settings = next(line for line in script.splitlines() if line.strip().startswith('$settings = New-ScheduledTaskSettingsSet'))
-    assert '-RestartCount 3' in settings and '-StartWhenAvailable' in settings and '-MultipleInstances IgnoreNew' in settings
+    assert '-RestartCount 3' in settings and '-StartWhenAvailable' in settings and '-MultipleInstances Queue' in settings
 
 
 def _tree(folder):
@@ -1691,3 +1691,202 @@ def test_vxportview_pattern_keeps_onenote_spec(tmp_path, monkeypatch):
     assert onenote.read_bytes() == kept
     assert not old_alm.exists()
     assert result['deployment']['retained'] == [old_alm.name]
+
+
+# ---- VXPortView 사양서 세트: PDF + Markdown + srs-export.json (REQ-SYNC-003, TEST-SYNC-003) ----
+
+def _rec(old_id, title, html, vp):
+    return {'uid': 'Other/' + vp, 'id': vp, 'project_id': 'Other', 'module_key': old_id.split()[-1].split('-')[0],
+            'old_id': old_id, 'title': title, 'content_html': html}
+
+
+def test_markdown_uses_srs_headings_and_is_deterministic():
+    """Validates: REQ-SYNC-003. 제목 규격·취소선·표·이미지 대체 문구를 쓰고 입력 순서와 상관없이 같은 바이트다."""
+    md = module('markdown_export')
+    records = [
+        _rec('SRS 30-50', '열기', '<b>요약</b><ul><li>A<br/></li><ul><li>하위</li></ul></ul>'
+             '<span style="text-decoration: line-through;">삭제됨</span>'
+             '<table><tr><th>값</th><th>뜻</th></tr><tr><td>1</td><td>예|아니오</td></tr></table>'
+             '<img src="file:///C:/x/.runs/abc/1-20-10_icon.png"/>', 'VP-100'),
+        _rec('SRS 10-10', '환경', '<p>본문</p>', 'VP-80'),
+    ]
+    first = md.render_markdown(records, title='VXPortView ALM 사양서', scope='범위')
+    assert first == md.render_markdown(list(reversed(records)), title='VXPortView ALM 사양서', scope='범위')
+    assert first.index('## SRS 10') < first.index('### SRS 10-10 환경 (VP-80)') < first.index('## SRS 30')
+    assert '### SRS 30-50 열기 (VP-100)' in first
+    assert '- A\n  - 하위' in first and '~~삭제됨~~' in first and '| 1 | 예\\|아니오 |' in first
+    assert '[이미지: 1-20-10_icon.png]' in first and '.runs' not in first and 'file:' not in first
+    md.validate_markdown(first)
+
+
+def test_markdown_rejects_section_without_text():
+    """Validates: REQ-SYNC-003. 본문 글이 하나도 없는 ## 절은 배포하지 않는다."""
+    md = module('markdown_export')
+    text = md.render_markdown([_rec('SRS 10-10', '빈 절', '', 'VP-80')], title='제목')
+    with pytest.raises(ValueError, match='본문 없는'):
+        md.validate_markdown(text)
+
+
+def _export_fixture(tmp_path, monkeypatch, html='<p>본문</p>'):
+    engine, cfg, roots = pipeline_fixture(tmp_path, monkeypatch)
+    from types import SimpleNamespace
+    cfg.projects = [SimpleNamespace(id='Other')]
+    cfg.vxvue_groups, cfg.vxvue_project_id = [], ''
+    cfg.single_file_projects = [SimpleNamespace(project_id='Other', file_key='other', display_name='VXPortView ALM 사양서')]
+    cfg.publish_pattern = '(사양서) VXPortView ALM 사양서(*).pdf'
+    cfg.collection_scope = '범위'
+    cfg.raw = {'export_markdown': True, 'reuse_after': '04:00'}
+    state = {'html': html}
+
+    def collect(client, project, config, image_root, stats):
+        stats.total_items = stats.expected_total = 1
+        return [_rec('SRS 10-10', '환경', state['html'], 'VP-80')]
+
+    monkeypatch.setattr(engine, 'collect_project', collect)
+    return engine, cfg, state
+
+
+def _at(monkeypatch, engine, stamp):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    monkeypatch.setattr(engine, '_now', lambda: datetime.fromisoformat(stamp).replace(tzinfo=ZoneInfo('Asia/Seoul')))
+
+
+def _names(folder):
+    return sorted(p.name for p in folder.iterdir() if p.is_file())
+
+
+def test_export_set_is_published_together_and_previous_set_is_archived(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. PDF·Markdown·srs-export.json이 한 번에 놓이고 이전 세트 셋이 함께 보관되며 다른 파일은 그대로다."""
+    import hashlib
+    engine, cfg, state = _export_fixture(tmp_path, monkeypatch)
+    onenote = pdf(cfg.knowledge_folder / '(사양서) VXPortView SRS(261208).pdf', 'onenote')
+    kept = onenote.read_bytes()
+    _at(monkeypatch, engine, '2026-12-09T05:00:00')
+    first = engine.run(cfg)
+    assert first['status'] == 'SUCCESS' and not first.get('unchanged')
+    stem = '(사양서) VXPortView ALM 사양서(261209)'
+    assert _names(cfg.knowledge_folder) == sorted([stem + '.pdf', stem + '.md', 'srs-export.json', onenote.name])
+    record = json.loads((cfg.knowledge_folder / 'srs-export.json').read_text(encoding='utf-8'))
+    md_file = cfg.knowledge_folder / (stem + '.md')
+    assert record['edition'] == '2026-12-09' and record['srs_count'] == 1 and set(record['sha256']) == {stem + '.md', stem + '.pdf'}
+    assert record['sha256'][md_file.name] == hashlib.sha256(md_file.read_bytes()).hexdigest()
+    state['html'] = '<p>바뀐 본문</p>'
+    _at(monkeypatch, engine, '2026-12-10T05:00:00')
+    second = engine.run(cfg)
+    new = '(사양서) VXPortView ALM 사양서(261210)'
+    assert _names(cfg.knowledge_folder) == sorted([new + '.pdf', new + '.md', 'srs-export.json', onenote.name])
+    assert onenote.read_bytes() == kept
+    archived = list((cfg.knowledge_folder / '_이전판').iterdir())
+    assert len(archived) == 1 and _names(archived[0]) == sorted([stem + '.pdf', stem + '.md', 'srs-export.json'])
+    assert second['companions'] and {c['name'] for c in second['companions']} == {new + '.md', 'srs-export.json'}
+
+
+def test_export_set_unchanged_spec_keeps_files_and_archive(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 사양이 같으면 세트와 _이전판을 바꾸지 않고 unchanged로 기록한다."""
+    engine, cfg, state = _export_fixture(tmp_path, monkeypatch)
+    _at(monkeypatch, engine, '2026-12-09T05:00:00')
+    engine.run(cfg)
+    before = {p.name: p.read_bytes() for p in cfg.knowledge_folder.iterdir() if p.is_file()}
+    _at(monkeypatch, engine, '2026-12-10T05:00:00')
+    again = engine.run(cfg)
+    assert again['status'] == 'SUCCESS' and again['unchanged'] is True and again['published'] is True
+    assert before == {p.name: p.read_bytes() for p in cfg.knowledge_folder.iterdir() if p.is_file()}
+    assert not (cfg.knowledge_folder / '_이전판').exists()
+    assert json.loads((cfg.base_dir / '2026-12-10' / 'manifest.json').read_text(encoding='utf-8'))['unchanged'] is True
+
+
+def test_export_set_failure_restores_all_three_files(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 최종 검사가 실패하면 PDF·Markdown·srs-export.json이 모두 이전 세트로 돌아온다."""
+    engine, cfg, state = _export_fixture(tmp_path, monkeypatch)
+    _at(monkeypatch, engine, '2026-12-09T05:00:00')
+    engine.run(cfg)
+    before = {p.name: p.read_bytes() for p in cfg.knowledge_folder.iterdir() if p.is_file()}
+    state['html'] = '<p>바뀐 본문</p>'
+    _at(monkeypatch, engine, '2026-12-10T05:00:00')
+    publish = module('publish')
+    real = publish._describe
+    def broken(path, **kwargs):
+        if path.suffix == '.md' and path.parent == cfg.knowledge_folder and '261210' in path.name:
+            return {'name': path.name, 'size': 0, 'sha256': 'x'}
+        return real(path, **kwargs)
+    monkeypatch.setattr(publish, '_describe', broken)
+    with pytest.raises(RuntimeError):
+        engine.run(cfg)
+    assert before == {p.name: p.read_bytes() for p in cfg.knowledge_folder.iterdir() if p.is_file()}
+    assert not (cfg.knowledge_folder / '_이전판').exists()
+
+
+def test_export_completion_is_reused_only_for_complete_fresh_sets(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 04:00 이전 완료본과 Markdown 없는 완료본은 다시 수집하고, 04:00 이후 완전한 완료본은 재사용한다."""
+    engine, cfg, state = _export_fixture(tmp_path, monkeypatch)
+    _at(monkeypatch, engine, '2026-12-09T03:05:00')
+    early = engine.run(cfg)
+    _at(monkeypatch, engine, '2026-12-09T03:30:00')
+    assert engine.run(cfg)['reused'] is True            # 04:00 전에는 같은 날 완료본을 쓴다
+    _at(monkeypatch, engine, '2026-12-09T04:01:00')
+    after_slot = engine.run(cfg)
+    assert after_slot['reused'] is False and after_slot['run_id'] != early['run_id']   # 03:05 수집본은 04:00 몫이 아니다
+    _at(monkeypatch, engine, '2026-12-09T10:05:00')
+    assert engine.run(cfg)['reused'] is True            # 04:00 뒤 완료본은 재사용
+    manifest = cfg.base_dir / '2026-12-09' / 'manifest.json'
+    data = json.loads(manifest.read_text(encoding='utf-8'))
+    data.pop('companions')
+    manifest.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    assert engine.run(cfg)['reused'] is False           # Markdown 세트가 기록에 없으면 다시 수집
+
+
+def test_export_rejects_section_without_text_and_publishes_nothing(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. 본문 없는 절이 있으면 배포하지 않고 실패한다."""
+    engine, cfg, _ = _export_fixture(tmp_path, monkeypatch, html='')
+    _at(monkeypatch, engine, '2026-12-09T05:00:00')
+    with pytest.raises(ValueError, match='본문 없는'):
+        engine.run(cfg)
+    assert not cfg.knowledge_folder.exists() or not list(cfg.knowledge_folder.iterdir())
+
+
+def test_vxportview_profile_exports_markdown_set():
+    """Validates: REQ-SYNC-003. VXPortView 프로필만 세트를 켜고 04:00 기준을 둔다."""
+    import yaml
+    config = Path(__file__).resolve().parents[1] / 'config'
+    raw = yaml.safe_load((config / 'srs-crawler-vxportview.yaml').read_text(encoding='utf-8'))
+    assert raw['export_markdown'] is True and raw['reuse_after'] == '04:00'
+    for name in ('srs-crawler.yaml', 'srs-crawler-bellalun-1.0.12.yaml', 'srs-crawler-bellalun-2.0.0.yaml'):
+        assert not yaml.safe_load((config / name).read_text(encoding='utf-8')).get('export_markdown')
+
+
+def test_export_force_and_extra_pdf_and_image_change_rewrite_set(tmp_path, monkeypatch):
+    """Validates: REQ-SYNC-003. --force, 같은 이름 규칙의 구판 PDF, 같은 이름으로 바뀐 그림은 사양 동일로 보지 않는다."""
+    md = module('markdown_export')
+    img = tmp_path / 'a.png'
+    img.write_bytes(b'one')
+    html = f'<img src="{img.as_uri()}"/>'
+    first = md.html_to_markdown(html)
+    img.write_bytes(b'two')
+    assert first != md.html_to_markdown(html) and '[이미지: a.png · ' in first
+    engine, cfg, state = _export_fixture(tmp_path, monkeypatch)
+    _at(monkeypatch, engine, '2026-12-09T05:00:00')
+    engine.run(cfg)
+    _at(monkeypatch, engine, '2026-12-10T05:00:00')
+    assert engine.run(cfg, force=True).get('unchanged') is None
+    extra = pdf(cfg.knowledge_folder / '(사양서) VXPortView ALM 사양서(261201).pdf', 'stale')
+    _at(monkeypatch, engine, '2026-12-11T05:00:00')
+    third = engine.run(cfg)
+    assert third.get('unchanged') is None and not extra.exists()
+
+
+def test_markdown_skips_comments_and_separates_blocks_in_cells():
+    """Validates: REQ-SYNC-003. 주석은 본문이 아니고 표 칸 안의 문단은 붙지 않으며 링크 주소를 남긴다."""
+    md = module('markdown_export')
+    text = md.html_to_markdown('<p>앞<!-- 편집 메모 --></p><table><tr><td><p>사용</p><p>금지</p></td></tr></table>'
+                               '<p><a href="https://alm.example/x">참조</a></p>')
+    assert '편집 메모' not in text and '사용 금지' in text and '[참조](https://alm.example/x)' in text
+
+
+def test_publish_rejects_non_pdf_in_pdf_list(tmp_path):
+    """Validates: REQ-SYNC-003. generated_pdfs에는 PDF만 받고 Markdown은 companions로만 받는다."""
+    publish = module('publish')
+    note = tmp_path / 'x.md'
+    note.write_text('x', encoding='utf-8')
+    with pytest.raises(ValueError, match='PDF만'):
+        publish.archive_and_publish(knowledge_folder=tmp_path / 'k', generated_pdfs=[note], file_date='261209')

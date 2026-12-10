@@ -16,7 +16,7 @@ foreach ($file in @($Python, $script)) {
 & $Python $script --profile vxportview --check
 if ($LASTEXITCODE -ne 0) { throw 'VXPortView 수집 설정 확인에 실패했습니다.' }
 $collectArgs = '"{0}" --profile vxportview' -f $script
-Write-Output "${TaskName}: 매일 10:40, 로그온 30분 뒤 / $collectArgs"
+Write-Output "${TaskName}: 평일 04:00, 로그온 5분 뒤 / $collectArgs"
 if ($CheckOnly) { Write-Output '계획 확인 완료. 예약은 변경하지 않았습니다.'; exit 0 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $windowsPrincipal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -32,12 +32,12 @@ if ($old) {
 }
 $action = New-ScheduledTaskAction -Execute $Python -Argument $collectArgs -WorkingDirectory $ProjectRoot
 $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType S4U -RunLevel Limited
-# VXvue 수집(10:20)과 이슈 수집(11:00) 사이에 돈다. PC가 꺼진 날(주말 등)은 켜진 뒤 만회한다.
-# 부팅 직후 만회는 도메인 로그온에 실패할 수 있어 로그온 30분 뒤에도 한 번 돈다. 같은 날 완료본은 다시 수집하지 않는다.
-$daily = New-ScheduledTaskTrigger -Daily -At '10:40'
+# 운영 QA Agent가 변경 리포트 메일을 보내는 평일 04:00에 돈다. PC가 꺼져 있었으면 켜진 뒤 가장 빠르게 만회한다(StartWhenAvailable).
+# 부팅 직후 만회는 도메인 로그온에 실패할 수 있어 로그온 5분 뒤에도 한 번 돈다. 그날 04:00 이후 완료본이 있으면 다시 수집하지 않는다.
+$daily = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At '04:00'
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
-$logon.Delay = 'PT30M'
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10)
+$logon.Delay = 'PT5M'
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances Queue -ExecutionTimeLimit (New-TimeSpan -Hours 2) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10)
 $settings.Enabled = $true
 if ($old) {
     Set-ScheduledTask -TaskName $old.TaskName -TaskPath $old.TaskPath -Action $action -Principal $principal -Trigger @($daily, $logon) -Settings $settings | Out-Null

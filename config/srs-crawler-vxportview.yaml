@@ -15,3 +15,7 @@ partition:
       display_name: VXPortView ALM 사양서
 publish_pattern: "(사양서) VXPortView ALM 사양서(*).pdf"
 collection_scope: "VXPortView 프로젝트에서 Resolution이 비어 있는 SRS 전체입니다."
+# PDF와 같은 기록에서 Markdown·srs-export.json을 함께 만들어 한 세트로 배포한다. 사양이 같으면 파일을 바꾸지 않는다.
+export_markdown: true
+# 운영 QA Agent의 변경 리포트 메일 시각(KST). 이 시각 전에 받은 완료본은 이 시각 뒤 실행에서 다시 수집한다.
+reuse_after: "04:00"

@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 2026-12-10 VXPortView 사양서 세트
+
+- REQ-SYNC-003: VXPortView 수집이 PDF와 같은 기록에서 Markdown과 `srs-export.json`을 함께 만들어 한 세트로 배포한다. 세 파일은 함께 교체하고 이전 세트는 `_이전판`에 함께 보관한다. 최종 검사가 틀리면 세 파일이 모두 이전 세트로 돌아온다.
+- REQ-SYNC-003: 사양이 이미 놓인 판과 같으면 파일과 `_이전판`을 바꾸지 않고 실행 기록에 `unchanged`로 남긴다. `--force`는 항상 다시 만든다.
+- REQ-SYNC-003: 같은 날 완료본은 Markdown 세트가 있고 해시가 맞으며 그날 04:00(KST) 이후에 만든 것일 때만 재사용한다.
+- REQ-SYNC-003: `QA_SRS_Collect_VXPortView` 예약을 평일 04:00과 로그온 5분 뒤로 바꾼다(운영 QA Agent 메일 시각과 같다). 실행 중이면 다음 실행을 줄 세운다. 예약 재등록은 관리자 PowerShell이 필요하다.
+
 ## 2026-12-09 VXPortView SRS 변경 메일
 
 - REQ-ALMCHG-004: 제품별로 업무일 자동 변경 리포트 메일을 켜고 끌 수 있다. VXPortView는 같은 예약에서 SRS만 수집해 변경 메일을 보내며, 이슈 수집과 AI 분석을 건너뛴다.

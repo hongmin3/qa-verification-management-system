@@ -110,6 +110,17 @@ def inspect_pdf(path: Path, *, parent_fd: int | None = None) -> dict:
             'sha256': hashlib.sha256(raw).hexdigest()}
 
 
+def inspect_file(path: Path, *, parent_fd: int | None = None) -> dict:
+    """PDF가 아닌 동반 파일(Markdown·내보내기 기록)의 크기와 해시."""
+    with _open_pdf(path, parent_fd) as stream:
+        raw = stream.read()
+    return {'name': path.name, 'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def _describe(path: Path, *, parent_fd: int | None = None) -> dict:
+    return (inspect_pdf if path.suffix.lower() == '.pdf' else inspect_file)(path, parent_fd=parent_fd)
+
+
 def _same_file_bytes(a: Path, b: Path, chunk_size: int = 1024 * 1024, *, parent_fd: int | None = None) -> bool:
     with _open_pdf(a, parent_fd) as left, _open_pdf(b) as right:
         if os.fstat(left.fileno()).st_size != os.fstat(right.fileno()).st_size:
@@ -343,12 +354,13 @@ def _remove_created_root(root: Path, identity: tuple[int, int], stage: Path, par
         return False
 
 
-def _original_paths(folder: Path, expected: dict, pattern: str, parent_fd: int | None):
+def _original_paths(folder: Path, expected: dict, pattern, parent_fd: int | None):
+    patterns = (pattern,) if isinstance(pattern, str) else tuple(pattern)
     entries = os.listdir(_filesystem_path(folder) if parent_fd is None else parent_fd)
     if os.name == 'nt':
-        archives = {p.name for p in _filesystem_path(folder).glob(pattern)}
+        archives = {p.name for pat in patterns for p in _filesystem_path(folder).glob(pat)}
     else:
-        archives = {name for name in entries if fnmatchcase(name, pattern)}
+        archives = {name for name in entries if any(fnmatchcase(name, pat) for pat in patterns)}
     overwritten = {}
     for name in expected:
         if name in entries:
@@ -400,19 +412,26 @@ def _validate_archive_root(knowledge_folder: Path, knowledge_fd: int | None = No
 def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[Path],
                         file_date: str,
                         replace_pattern: str = '(사양서)*.pdf',
+                        companions: list[Path] | tuple = (),
+                        companion_patterns: tuple = (),
                         finalize: Callable[[PublishResult], None] | None = None,
                         lock_timeout: float = PUBLISH_LOCK_TIMEOUT_SECONDS) -> PublishResult:
     if knowledge_folder is None or not generated_pdfs:
         raise ValueError('배포 폴더와 PDF가 필요합니다.')
     validate_replace_pattern(replace_pattern)
+    for pattern in companion_patterns:
+        validate_replace_pattern(pattern)
     if validate_timeout(lock_timeout) > PUBLISH_LOCK_TIMEOUT_SECONDS:
         raise ValueError(f'잠금 대기 시간은 {PUBLISH_LOCK_TIMEOUT_SECONDS:g}초를 넘을 수 없습니다: {lock_timeout!r}')
     if len(file_date) != 6 or not file_date.isascii() or not file_date.isdecimal():
         raise ValueError('안전한 배포 날짜가 필요합니다.')
+    if any(p.suffix.lower() != '.pdf' for p in generated_pdfs):
+        raise ValueError('generated_pdfs에는 PDF만 넣을 수 있습니다. 다른 파일은 companions로 넘기세요.')
+    generated_pdfs = [*generated_pdfs, *companions]
     names = [p.name.casefold() for p in generated_pdfs]
     if len(names) != len(set(names)):
         raise ValueError('PDF 이름이 중복되었습니다.')
-    expected = {p.name: inspect_pdf(p) for p in generated_pdfs}
+    expected = {p.name: _describe(p) for p in generated_pdfs}
     # 잠금 위치 검사와 잠금을 마친 뒤에만 없던 지식 폴더를 만든다.
     requested = _external_path(_filesystem_path(knowledge_folder).resolve())
     with _publish_lock(requested, lock_timeout):
@@ -428,7 +447,7 @@ def archive_and_publish(*, knowledge_folder: Path | None, generated_pdfs: list[P
         knowledge_id = _path_identity(knowledge_folder)
         with _guard_directory(knowledge_folder, knowledge_id) as knowledge_fd:
             return _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,
-                            file_date, replace_pattern, finalize)
+                            file_date, (replace_pattern, *companion_patterns), finalize)
 
 
 def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expected,
@@ -453,8 +472,8 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
             raise ValueError('배포 폴더의 사양서 링크는 교체할 수 없습니다.')
         for p in generated_pdfs:
             _copy_writable(p, incoming / p.name)
-            if inspect_pdf(incoming / p.name) != expected[p.name]:
-                raise RuntimeError('준비한 PDF가 원본과 다릅니다.')
+            if _describe(incoming / p.name) != expected[p.name]:
+                raise RuntimeError('준비한 파일이 원본과 다릅니다.')
         for p in originals:
             _copy_original(p, backup / p.name, knowledge_fd)
         if not _directory_matches(knowledge_folder, knowledge_id):
@@ -463,8 +482,8 @@ def _publish(knowledge_folder, knowledge_id, knowledge_fd, generated_pdfs, expec
             dest = knowledge_folder / p.name
             _replace_file(incoming / p.name, dest, knowledge_fd)
             changed.append((dest, overwritten.get(p.name)))
-            if inspect_pdf(dest, parent_fd=knowledge_fd) != expected[p.name]:
-                raise RuntimeError(f'최종 PDF가 원본과 다릅니다: {p.name}')
+            if _describe(dest, parent_fd=knowledge_fd) != expected[p.name]:
+                raise RuntimeError(f'최종 파일이 원본과 다릅니다: {p.name}')
         if originals:
             # 보관 위치는 지정할 수 없다. 지식 폴더 밖(예: 부모의 ORG)에 쓰는 경로를 남기지 않는다.
             staged_archive = stage / 'archive'
