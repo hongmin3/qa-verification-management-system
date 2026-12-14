@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from html import escape as escape_html
 from pathlib import Path
 
 from app.core.claude_cli import login_status as claude_login_status
@@ -790,8 +791,13 @@ class _Run:
         note = "기준 스냅샷만 저장(비교 대상 없음)" if diff.baseline_only else ""
         if self.dry_run:
             note = "dry-run: 스냅샷을 저장하지 않았습니다"
+        warnings = list(getattr(client, "collection_warnings", []))
+        if warnings:
+            note = " · ".join(filter(None, [note, *warnings]))
         self.stages["collect_srs"] = _stage("ok", note, total=len(result.items), added=len(diff.added),
                                             removed=len(diff.removed), modified=len(diff.modified))
+        if warnings:
+            self.stages["collect_srs"]["warnings"] = warnings
         self._record_coverage(snapshots.KIND_SRS, self.basis[snapshots.KIND_SRS], self.run_date)
         return result
 
@@ -819,8 +825,12 @@ class _Run:
             notes.append(f"댓글 읽기 상한으로 {result.comments_deferred}건 다음 실행으로 미룸")
         if self.dry_run:
             notes.append("dry-run: 스냅샷을 저장하지 않았습니다")
+        warnings = list(getattr(client, "collection_warnings", []))
+        notes.extend(warnings)
         self.stages["collect_issues"] = _stage("ok", " · ".join(notes), total=len(result.items),
                                                comments_fetched=result.comments_fetched, comments_failed=len(result.comments_failed))
+        if warnings:
+            self.stages["collect_issues"]["warnings"] = warnings
         self._record_coverage(snapshots.KIND_ISSUES, self.basis[snapshots.KIND_ISSUES], self.run_date)
         return result
 
@@ -968,6 +978,13 @@ class _Run:
                     self._keep_mail_base()
                     return
             compared = not failed
+            collection_warnings = [f"{report.STAGE_LABELS[name]} 경고: {warning}" for name in required
+                                   for warning in (self.stages.get(name) or {}).get("warnings", [])]
+            if collection_warnings:
+                text += "\n\n" + "\n".join(collection_warnings)
+                block = "".join(f"<p>{escape_html(warning)}</p>" for warning in collection_warnings)
+                head, closing_tag, tail = body.rpartition("</body>")
+                body = head + block + closing_tag + tail if closing_tag else body + block
             result = (self.mail_sender or _default_sender)(subject, text, body, cfg.email_to)
             status = str(result.get("status", "")) if isinstance(result, dict) else ""
             if status == "disabled":   # --no-email 처럼 발송을 끈 실행: 실패가 아니고 그날의 진짜 메일을 막지도 않는다

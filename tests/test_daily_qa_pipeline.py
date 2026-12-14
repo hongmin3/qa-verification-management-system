@@ -84,6 +84,42 @@ def _run(env, **kwargs):
                      store=env["store"], spec_chunks_loader=lambda: ([], {}, []), **kwargs)
 
 
+def test_collection_warnings_reach_success_email_without_changing_status(env):
+    client = env["polarion"]
+    original = client.iter_workitems
+
+    def warned(query):
+        client.collection_warnings = ["수집 확인 경고"]
+        yield from original(query)
+
+    client.iter_workitems = warned
+    outcome = _run(env)
+    assert outcome["status"] == "SUCCESS"
+    assert outcome["stages"]["collect_srs"]["warnings"] == ["수집 확인 경고"]
+    assert outcome["stages"]["collect_issues"]["warnings"] == ["수집 확인 경고"]
+    assert any("수집 확인 경고" in mail[1] for mail in env["sent"])
+
+
+def test_change_mail_shows_collection_warning_inside_html_body(env):
+    client = env["polarion"]
+    original = client.iter_workitems
+
+    def warned(query):
+        client.collection_warnings = ["<중복> 확인"]
+        yield from original(query)
+
+    client.iter_workitems = warned
+    bodies = []
+    env["sender"] = lambda subject, text, body, to: bodies.append((text, body)) or {"status": "sent"}
+    outcome = _run(env, trigger="collect")
+    assert outcome["status"] == "SUCCESS"
+    assert bodies, "수집 실행은 변경 메일을 보낸다"
+    text, body = bodies[0]
+    assert "SRS 수집 경고: <중복> 확인" in text and "collect_srs" not in text
+    assert "<body" in body and "</body>" in body
+    assert "SRS 수집 경고: &lt;중복&gt; 확인" in body[body.index("<body"):body.index("</body>")]
+
+
 def test_full_run_uses_legacy_snapshot_and_creates_findings_draft_and_email(env):
     outcome = _run(env)
     stages = outcome["stages"]

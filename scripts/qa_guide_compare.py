@@ -380,6 +380,11 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
                 for variant, result in pool.map(evaluate, tasks):
                     results[variant].append(result)
         report = gate.compare(results["baseline"], results["candidate"], snapshots)
+        try:
+            from scripts.qa_quality_eval import existing_results_quality
+            report["quality_warning"] = {side: existing_results_quality(rows) for side, rows in results.items()}
+        except Exception as error:  # 품질 보고는 업로드 판정과 독립적이다.
+            report["quality_warning"] = {"error": type(error).__name__}
         preview_cases = {case.id for case in evals.CASES if case.skill == library}
         for row in results["candidate"]:
             if row["case"] in preview_cases and row.get("qa_guide_preview_ids") != [preview_id]:

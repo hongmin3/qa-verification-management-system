@@ -180,6 +180,11 @@ def inspect(client, server, candidate, args, codex_home):
         for side, result in executor.map(evaluate, jobs):
             results[side].append(result)
     report = compare(results["baseline"], results["candidate"], snapshots)
+    try:
+        from scripts.qa_quality_eval import existing_results_quality
+        report["quality_warning"] = {side: existing_results_quality(rows) for side, rows in results.items()}
+    except Exception as error:  # 품질 보고 실패는 기존 배포 판정에 영향을 주지 않는다.
+        report["quality_warning"] = {"error": type(error).__name__}
     report.update(skill_sha256=hashes, changed=changed, snapshots=snapshots, model=args.model, **results)
     try:
         if config_path.read_bytes() != config_data:

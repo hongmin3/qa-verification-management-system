@@ -154,6 +154,15 @@ def test_changed_skill_runs_every_case_with_its_version(tmp_path, monkeypatch):
     assert report["status"] == "PASS"
     assert report["changed"] == ["vxvue-ai"]
     assert len(calls) == 36 and calls.count(b"vx") == calls.count(b"candidate") == 9
+    assert report["quality_warning"]["baseline"]["summary"]["trials"] >= 2
+
+    from scripts import qa_quality_eval
+    def broken_quality(_):
+        raise ValueError("quality report failed")
+    monkeypatch.setattr(qa_quality_eval, "existing_results_quality", broken_quality)
+    report = gate.inspect(None, "http://test", candidate, SimpleNamespace(force=False, model=None, jobs=2), tmp_path)
+    assert report["status"] == "PASS"
+    assert report["quality_warning"] == {"error": "ValueError"}
 
 
 def test_existing_failure_can_be_reported_without_blocking():

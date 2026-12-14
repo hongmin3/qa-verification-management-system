@@ -70,6 +70,18 @@ VXvue의 이미지 페이지와 Stitch Image 사례는 운영 서버의 전체 �
 
 실행 PC에는 기존 Codex 운영 MCP 설정과 `.deploy.env` SSH 설정이 필요하다. 새 VXvue 예약 작업자 사본은 관리자 PowerShell에서 `scripts/install_product_knowledge_schedule.ps1`로 갱신한다. Bellalun 예약과 수동 수집은 프로젝트에서 실행되는 `sync_bellalun_shared.py` 및 `sync_product_knowledge.py` 경로에서 이 게이트를 사용한다.
 
+## 모델별 답변 품질 비교
+
+`qa_quality_eval.py`는 기존 12개 업무 질문을 현행 모델과 후보 모델에 각각 실행한다. 같은 사례, 질문·평가기·스킬·자료 판을 확인한 경우에만 통과 수를 비교한다. 두 제품의 Windows Update 사례는 기존 기록과 현재 빌드의 미확인 상태를 함께 묻는다. 원문 인용 오류, 근거 없는 통과 확정, 과잉 보류와 적정 보류를 별도로 집계한다. 자료를 읽지 못한 경우는 확인 불가다.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\qa_quality_eval.py --current-model <현행 모델> --candidate-model <후보 모델> --report <새 보고서.json> --jobs 2
+```
+
+이전 보고서를 `--history <보고서.json>`으로 여러 개 지정하면 같은 조건의 통과 수 추이를 확인한다. 이 품질 평가는 기존 배포 게이트와 독립적인 경고 보고이며 자동 배포를 차단하지 않는다. 모델 호출 비용과 실행 시간이 발생한다.
+
+기존 스킬과 통합 지침의 배포 비교 보고서에는 이미 수행한 두 Windows Update 사례의 `quality_warning`도 담긴다. 추가 모델 호출은 하지 않는다. 보고서 위치는 기존 비교와 같은 `%LOCALAPPDATA%\QA-Skill-Eval\comparisons`다.
+
 ## Regression 추천 평가 종료 안내
 
 2026-10-01에 별도 Regression 영향 분석과 함께 정답 TC 입력 화면·precision/recall/F1 계산·`scripts/evaluate_analysis.py`를 없앴다.

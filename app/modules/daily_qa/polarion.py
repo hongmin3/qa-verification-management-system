@@ -33,6 +33,7 @@ class ReadOnlyPolarionClient:
         self.config = config
         self._transport = transport or self._http_get
         self._cancel_check = cancel_check
+        self.collection_warnings: list[str] = []
 
     # -- 유일한 요청 경로 ------------------------------------------------------
     def _http_get(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -96,6 +97,11 @@ class ReadOnlyPolarionClient:
         path = f"/projects/{self.config.project_id}/workitems"
         page = 1
         seen: set[str] = set()
+        self.collection_warnings = []
+        totals: set[int] = set()
+        stalled = 0  # 새 번호가 없는 쪽이 이어진 횟수
+        stopped = False
+        duplicates = duplicate_pages = empty_pages = missing_links = bad_totals = 0
         while True:
             data = self._get(
                 path,
@@ -110,13 +116,27 @@ class ReadOnlyPolarionClient:
                 },
             )
             items = data.get("data") or []
-            if not items:
-                return
+            links = data.get("links")
+            if not isinstance(links, dict):
+                missing_links += 1
+                links = {}
+            next_page = links.get("next")
+            meta = data.get("meta")
+            if meta is not None and not isinstance(meta, dict):
+                bad_totals += 1
+                meta = {}
+            total = (meta or {}).get("totalCount")
+            if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+                totals.add(total)
+            elif total is not None:
+                bad_totals += 1
             names = {str(user.get('id') or ''): (user.get('attributes') or {}).get('name', '')
                      for user in data.get('included') or [] if user.get('type') == 'users'}
+            seen_before, duplicates_before = len(seen), duplicates
             for item in items:
                 item_id = str(item.get("id") or "")
                 if item_id in seen:
+                    duplicates += 1
                     continue
                 seen.add(item_id)
                 author = (((item.get('relationships') or {}).get('author') or {}).get('data') or {}).get('id', '')
@@ -128,9 +148,33 @@ class ReadOnlyPolarionClient:
                     user_ids.add(str((entry or {}).get('id') or ''))
                 item['_user_names'] = {uid: names[uid] for uid in sorted(user_ids) if uid and uid in names}
                 yield item
-            if not (data.get("links") or {}).get("next"):
-                return
+            if duplicates > duplicates_before:
+                duplicate_pages += 1
+            if not next_page:
+                break
+            if not items:
+                empty_pages += 1
+            # 다음 쪽 주소가 쪽마다 달라도 새 번호가 없으면 더 가져올 것이 없다고 본다.
+            stalled = 0 if len(seen) > seen_before else stalled + 1
+            if stalled >= 3:
+                stopped = True
+                break
             page += 1
+        # 쪽마다 남기면 메일이 길어지므로 종류별로 한 줄씩 남긴다.
+        if missing_links:
+            self.collection_warnings.append(f"쪽 이동 정보 누락 {missing_links}쪽")
+        if bad_totals:
+            self.collection_warnings.append(f"전체 수 정보를 읽을 수 없는 쪽 {bad_totals}곳")
+        if empty_pages:
+            self.collection_warnings.append(f"비었지만 다음 쪽이 있는 쪽 {empty_pages}곳")
+        if duplicates:
+            self.collection_warnings.append(f"중복 항목 {duplicates}건 ({duplicate_pages}쪽)")
+        if stopped:
+            self.collection_warnings.append("새 항목이 없는 쪽이 세 번 이어져 이후 수집을 중단했습니다")
+        if any(total != len(seen) for total in totals):
+            # 쪽마다 전체 수가 달라져도 경고 길이가 늘지 않게 처음과 끝 값만 적는다.
+            shown = str(min(totals)) if len(totals) == 1 else f"{min(totals)}~{max(totals)}"
+            self.collection_warnings.append(f"전체 수와 고유 수가 다릅니다 (전체 {shown}, 고유 {len(seen)})")
 
     def get_comments(self, workitem_id: str, strict: bool = False) -> list[dict[str, Any]]:
         """댓글 목록. `strict` 면 실패를 예외로 알린다 (스냅샷이 실패를 '댓글 없음'으로 오해하지 않게)."""

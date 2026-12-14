@@ -421,6 +421,7 @@ def grade(case, calls, answer):
             report["reason"] = "기준 문서가 목록에 없거나 해시가 달라 정답을 다시 확인해야 함"
             report["source_sha12"] = source_hash or None
             return report
+        report["source_sha12"] = source_hash
 
     queries = [call for call in allowed if call["tool"] != status_tool]
     status_ids = {status_tool: sid}

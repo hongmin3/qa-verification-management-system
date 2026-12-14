@@ -106,6 +106,8 @@ def build_email(run_id: str, status_label: str, stages: dict, summary: dict, rev
         subject = mail_subject(product, f"{lead}{title} · {run_id} {status_label} · Finding {summary.get('findings', 0)}건 · 질문 {summary.get('questions', 0)}건")
     change = "수집 실패로 변경을 확인하지 못했습니다" if collection_failed else _event_line(summary)
     notices = list(failures[:4])
+    for key in ("collect_srs", "collect_issues"):
+        notices.extend(f"{STAGE_LABELS[key]} 경고: {warning}" for warning in (stages.get(key) or {}).get("warnings", []))
     if limit:
         notices.insert(0, limit.get("description") or title)
         if limit.get("kind") in {claude_limits.KIND_AUTH, claude_limits.KIND_CLI_MISSING}:
@@ -377,6 +379,8 @@ def _workflow_context(run_id, status_label, stages, summary, review_url, rules_w
     elif guard:
         headline = f"{guard.get('reason')}로 분석을 멈췄습니다. " + headline
     coverage, coverage_gaps = [], []
+    for key in ("collect_srs", "collect_issues"):
+        coverage_gaps.extend("수집 경고: " + str(warning) for warning in (stages.get(key) or {}).get("warnings", []))
     for kind, item in (summary.get("coverage") or {}).items():
         coverage.append(f"{'사양' if kind == 'srs' else '이슈'} 확인 가능한 자료: {item.get('start') or '기준 없음'} ~ {item.get('end') or '자료 없음'}")
         coverage_gaps.extend("미확인 기간: " + warning for warning in item.get("warnings", []))
