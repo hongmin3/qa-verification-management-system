@@ -1,0 +1,25 @@
+product: VXPortView
+knowledge_source:
+  dir: "${QA_KNOWLEDGE_DIR_VXPORTVIEW:-C:/Automation/projects/product-qa-automation/products/vxportview/지식문서}"
+  published_srs_set: true
+  classify:
+    specification:
+      - "(사양서) VXPortView ALM 사양서(*).pdf"
+    qa_rules:
+      - "(기준) VXPortView TC 작성 기준_*.md"
+  ignore:
+    - "(사양서) VXPortView ALM 사양서(*).md"
+specification:
+  source: knowledge_folder
+testcase:
+  source: manual
+manual:
+  source: manual
+release_note:
+  source: manual
+skill_instruction:
+  required: false
+sync:
+  stale_after_days: 3
+qa_intelligence:
+  enabled: false

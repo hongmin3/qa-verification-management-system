@@ -1,5 +1,5 @@
 # VXPortView SRS. 질의는 ALM의 VXPortView SRS 목록 화면 필터(미해결 SRS)와 같다.
-# 제품 설정(config/products)을 만들지 않고 지식 폴더를 직접 적는다. 서버 Knowledge 동기화 대상이 아니다.
+# 운영 지식 동기화의 VXPortView 제품 설정과 같은 지식 폴더를 사용한다.
 product_slug: vxportview
 knowledge_folder: "C:/Automation/projects/product-qa-automation/products/vxportview/지식문서"
 projects:

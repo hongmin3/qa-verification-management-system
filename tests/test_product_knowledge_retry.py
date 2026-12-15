@@ -7,6 +7,27 @@ def retry_module():
     return importlib.import_module("app.core.knowledge_retry")
 
 
+def test_late_srs_publish_retries_and_uploads_once_after_daily_success(tmp_path):
+    retry = retry_module()
+    record = tmp_path / "srs-export.json"
+    record.write_bytes(b"first verified revision")
+    now = datetime(2026, 12, 15, 1, tzinfo=timezone.utc)  # 10:00 KST
+    outcomes = iter(["SUCCESS", "FAILED", "SUCCESS"])
+
+    def run(minutes):
+        return retry.run_due("VXPortView", "http://test", state_dir=tmp_path,
+                             now=now + timedelta(minutes=minutes), published_srs_record=record,
+                             push=lambda *args: {"status": next(outcomes), "detail": "test"})["status"]
+
+    assert run(0) == "SUCCESS"
+    assert run(5) == "NOT_DUE"
+    record.write_bytes(b"late verified revision")
+    assert run(10) == "FAILED"
+    assert run(20) == "NOT_DUE"
+    assert run(25) == "SUCCESS"
+    assert run(30) == "NOT_DUE"
+
+
 def test_ten_am_kst_failure_retries_at_fifteen_minutes_and_stops_on_success(tmp_path):
     retry = retry_module()
     kst = timezone(timedelta(hours=9))

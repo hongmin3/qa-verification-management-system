@@ -151,6 +151,37 @@ def _pull_summary(pulled: dict | None, error: str = "") -> str:
             f"내려받기 실패 {len(pulled['failed'])}건")
 
 
+def _validate_published_srs(config, folder: Path) -> None:
+    from app.core.product_knowledge import classify
+
+    record = json.loads((folder / "srs-export.json").read_text(encoding="utf-8"))
+    edition = datetime.fromisoformat(record["edition"]).strftime("%y%m%d")
+    files = record["sha256"]
+    pdfs = [path for path in folder.iterdir() if path.is_file() and path.suffix.lower() == ".pdf"
+            and classify(path.name, config.knowledge_source.classify) == "specification"]
+    if len(pdfs) != 1 or not pdfs[0].stem.endswith(f"({edition})"):
+        raise ValueError("현재 판 사양서 PDF를 하나로 확인할 수 없습니다.")
+    pdf = pdfs[0]
+    markdown = pdf.with_suffix(".md")
+    if not isinstance(files, dict) or set(files) != {pdf.name, markdown.name}:
+        raise ValueError("내보내기 기록과 현재 PDF·Markdown 이름이 다릅니다.")
+    for path in (pdf, markdown):
+        if _file_sha256(path) != files[path.name]:
+            raise ValueError(f"내보내기 SHA-256 불일치: {path.name}")
+
+
+def _collect_for_push(config, *, dry_run: bool):
+    if not getattr(config.knowledge_source, "published_srs_set", False):
+        return sync_product(config, dry_run=dry_run)
+
+    from app.modules.knowledge.srs_crawler.publish import PUBLISH_LOCK_TIMEOUT_SECONDS, _publish_lock
+
+    folder = Path(config.knowledge_source.dir).resolve()
+    with _publish_lock(folder, PUBLISH_LOCK_TIMEOUT_SECONDS):
+        _validate_published_srs(config, folder)
+        return sync_product(config, dry_run=dry_run)
+
+
 def push_product(product: str, target_url: str, *, dry_run: bool = False, timeout: int = UPLOAD_TIMEOUT_SECONDS,
                  preserve_server_guides: bool = False) -> dict:
     """제품 하나의 지식 폴더를 수집해 서버로 올린다.
@@ -194,7 +225,12 @@ def push_product(product: str, target_url: str, *, dry_run: bool = False, timeou
             # 목록을 못 읽으면(옛 서버, 연결 끊김) 내려받기만 건너뛰고 업로드는 한다.
             pull_note = _pull_summary(None, type(exc).__name__)
 
-    collected = sync_product(config, dry_run=dry_run)
+    try:
+        collected = _collect_for_push(config, dry_run=dry_run)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        if not getattr(config.knowledge_source, "published_srs_set", False):
+            raise
+        return {"status": "FAILED", "detail": f"SRS 세트 검사 실패: {exc}"}
     if collected.status in ("NEEDS_CONFIG", "FAILED"):
         return {"status": collected.status, "detail": collected.detail}
 
