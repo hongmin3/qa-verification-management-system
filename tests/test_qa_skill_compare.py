@@ -33,6 +33,17 @@ def test_evaluates_12_full_and_six_core_per_version():
     assert not report["regressions"]
 
 
+def test_one_product_can_be_compared_alone():
+    """Validates REQ-VXVUECHATBOT-028."""
+    baseline = [row for row in results() if row["snapshot_id"] == "vxvue"]
+    assert len(baseline) == len(gate.matrix("vxvue-ai")) == 9
+    assert gate.compare(baseline, deepcopy(baseline), skill="vxvue-ai")["status"] == "PASS"
+    assert gate.compare(results(), results(), skill="vxvue-ai")["status"] == "INCOMPARABLE"
+    assert gate.compare(baseline, deepcopy(baseline))["status"] == "INCOMPARABLE"
+    with pytest.raises(ValueError, match="사례"):
+        gate.matrix("unknown")
+
+
 def test_new_failure_and_core_pass_count_drop_block():
     baseline = results()
     candidate = deepcopy(baseline)

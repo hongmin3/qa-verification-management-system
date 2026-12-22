@@ -409,7 +409,7 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
         recorded = {} if cli == "claude" else None
         with preview_bridge(client, mcp, tool, render, after, snapshots,
                             evidence_documents=evidence_documents, preview_id=preview_id, recorded=recorded) as bridge:
-            tasks = [(case, phase, trial, variant) for case, phase, trial in gate.matrix()
+            tasks = [(case, phase, trial, variant) for case, phase, trial in gate.matrix(library)
                      for variant in ("baseline", "candidate")]
 
             def evaluate(job):
@@ -427,7 +427,7 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
             with ThreadPoolExecutor(max_workers=jobs) as pool:
                 for variant, result in pool.map(evaluate, tasks):
                     results[variant].append(result)
-        report = gate.compare(results["baseline"], results["candidate"], snapshots)
+        report = gate.compare(results["baseline"], results["candidate"], snapshots, library)
         try:
             from scripts.qa_quality_eval import existing_results_quality
             report["quality_warning"] = {side: existing_results_quality(rows) for side, rows in results.items()}

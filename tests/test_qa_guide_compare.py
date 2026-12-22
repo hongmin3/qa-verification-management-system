@@ -224,6 +224,55 @@ def test_broader_guide_section_counts_only_when_it_covers_the_required_one_and_i
     assert evals.workflow_end(case, [first, last], "other") is None
 
 
+def test_guide_upload_runs_only_the_cases_of_the_changed_product(tmp_path, monkeypatch):
+    """Validates REQ-VXVUECHATBOT-028."""
+    library = guide.LIBRARIES["VXvue"]
+    snapshots = {"vxvue-ai": "s1", "bellalun-server-ai": "s2", "xipl": "s3"}
+    key = ("qa_rules", "rule.md")
+    old, new = {key: b"old"}, {key: b"new"}
+    (tmp_path / "config.toml").write_text(
+        f'[mcp_servers.{guide.evals.SERVER}]\nurl = "http://qa/vxvue-desktop/mcp"\n', encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(guide, "get_settings", lambda: {"guide_evaluation.cli": "claude"})
+    monkeypatch.setattr(guide, "claude_arguments", lambda settings: None)
+    monkeypatch.setattr(guide.gate, "capture_snapshots", lambda client, mcp: snapshots)
+    monkeypatch.setattr(guide.gate, "download_baseline", lambda client, server: {name: b"skill" for name in guide.gate.SKILL_PATHS})
+    monkeypatch.setattr(guide.gate, "local_report_dir", lambda: tmp_path)
+    monkeypatch.setattr(guide, "evidence_documents_for_snapshot", lambda *_: {})
+    monkeypatch.setattr(guide, "read_operating_inputs", lambda *_: old)
+    monkeypatch.setattr(guide, "workflow_inputs", lambda product, inputs, sid: inputs)
+    monkeypatch.setattr(guide, "renderer", lambda *_: (None, None))
+    preview = {}
+
+    def bridge(*_, preview_id, **__):
+        preview["id"] = preview_id
+        return nullcontext("http://127.0.0.1/token")
+
+    monkeypatch.setattr(guide, "preview_bridge", bridge)
+    ran, failing = [], set()
+
+    def run(case, args, *, skill, preview_url, calls):
+        variant = preview_url.split("/")[-2]
+        ran.append((case.skill, case.id, variant))
+        return {"case": case.id, "status": "FAIL" if (case.id, variant) in failing else "PASS", "model": "m",
+                "snapshot_id": snapshots[case.skill], "live_evidence_sha256": ["e"], "source_document": "spec.pdf",
+                "source_sha256": "a" * 64, "qa_guide_preview_ids": [preview["id"]] if variant == "candidate" else []}
+
+    monkeypatch.setattr(guide.evals, "run_claude_case", run)
+
+    def upload():
+        ran.clear()
+        return guide.compare_upload("VXvue", "http://qa", new, {key: guide.digest(b"new")}, False)[0]
+
+    report = upload()
+    expected = {case.id for case in guide.evals.CASES if case.skill == library}
+    assert report["status"] == "PASS", report["problems"]
+    assert {skill for skill, _, _ in ran} == {library} and {name for _, name, _ in ran} == expected
+    assert len(ran) == 2 * (len(expected) + 3)
+    failing.add(("vxvue-dicom-locator", "candidate"))
+    assert upload()["status"] == "REGRESSION"
+
+
 def test_document_response_cannot_leak_previous_rules():
     document = next(iter(guide.EVIDENCE_DOCUMENTS))
     response = {"result": guide.workflow_result({"results": [

@@ -29,15 +29,19 @@ STATUS_TOOLS = {"vxvue-ai": "get_status", "bellalun-server-ai": "bellalun_get_st
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, httpx.HTTPError, skills.SyncError)
 
 
-def matrix():
-    return [(case, "full", 1) for case in evals.CASES] + [
-        (case, "core", trial) for trial in range(1, 4) for case in evals.CASES if case.core
+def matrix(skill=None):
+    """Every case once and core cases three times; `skill` limits them to one product."""
+    cases = [case for case in evals.CASES if skill is None or case.skill == skill]
+    if not cases:
+        raise ValueError(f"{skill} 평가 사례가 없습니다.")
+    return [(case, "full", 1) for case in cases] + [
+        (case, "core", trial) for trial in range(1, 4) for case in cases if case.core
     ]
 
 
-def compare(baseline, candidate, snapshots=None):
+def compare(baseline, candidate, snapshots=None, skill=None):
     """Compare like inputs. Report old failures separately from new ones."""
-    tasks = matrix()
+    tasks = matrix(skill)
     expected = {(case.id, phase, trial) for case, phase, trial in tasks}
     indexed = [
         {(row["case"], row["phase"], row["trial"]): row for row in stage}
@@ -47,7 +51,7 @@ def compare(baseline, candidate, snapshots=None):
     problems = report["problems"]
     if any(len(stage) != len(expected) or set(rows) != expected
            for stage, rows in zip((baseline, candidate), indexed)):
-        problems.append("전체 12건과 핵심 3회 조합의 결과가 누락되었거나 중복됨")
+        problems.append("전체 사례와 핵심 3회 조합의 결과가 누락되었거나 중복됨")
         return report
 
     seen_snapshots = {}
