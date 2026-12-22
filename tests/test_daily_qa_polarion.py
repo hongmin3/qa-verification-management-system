@@ -115,3 +115,85 @@ def test_diff_ignores_whitespace_and_narrows_text_to_sentences():
     assert [item["id"] for item in diff.modified] == ["VP-1"]
     assert diff.modified[0]["added_sentences"] == ["표시 항목은 4개다."]
     assert diff.modified[0]["removed_sentences"] == ["표시 항목은 3개다."]
+
+
+def test_collection_integrity_warnings_and_empty_intermediate_page():
+    pages = {
+        1: {"data": [srs_item("VP-1", "01", "A")], "links": {"next": "x"}, "meta": {"totalCount": 3}},
+        2: {"data": [], "links": {"next": "x"}, "meta": {"totalCount": 3}},
+        3: {"data": [srs_item("VP-1", "01", "A"), srs_item("VP-2", "02", "B")], "links": {}, "meta": {"totalCount": 3}},
+    }
+    client = ReadOnlyPolarionClient(CONFIG, transport=lambda url, params: pages[params["page[number]"]])
+    assert len(list(client.iter_workitems("type:srs"))) == 2
+    assert any("비었" in x for x in client.collection_warnings)
+    assert any("중복" in x for x in client.collection_warnings)
+    assert any("전체" in x for x in client.collection_warnings)
+
+
+def test_collection_warns_when_paging_links_missing():
+    client = ReadOnlyPolarionClient(CONFIG, transport=lambda url, params: {"data": [srs_item("VP-1", "01", "A")]})
+    assert len(list(client.iter_workitems("type:srs"))) == 1
+    assert any("이동" in x for x in client.collection_warnings)
+
+
+def test_repeated_empty_pages_stop_with_warning():
+    calls = []
+    def transport(url, params):
+        calls.append(params["page[number]"])
+        return {"data": [], "links": {"next": "x"}}
+    client = ReadOnlyPolarionClient(CONFIG, transport=transport)
+    assert list(client.iter_workitems("type:srs")) == []
+    assert calls == [1, 2, 3]
+    assert any("중단" in warning for warning in client.collection_warnings)
+
+
+def test_repeated_page_stops_and_duplicate_warnings_are_bounded():
+    calls = []
+    def transport(url, params):
+        calls.append(params["page[number]"])
+        return {"data": [srs_item("VP-1", "01", "A")] * 10, "links": {"next": "x"}}
+    client = ReadOnlyPolarionClient(CONFIG, transport=transport)
+    assert len(list(client.iter_workitems("type:srs"))) == 1
+    assert calls == [1, 2, 3, 4]
+    assert len(client.collection_warnings) <= 3
+    assert any("중단" in warning for warning in client.collection_warnings)
+
+
+@pytest.mark.parametrize("ids", [["VP-1"], ["VP-1", "VP-2"]], ids=["same-page", "alternating"])
+def test_repeating_pages_stop_even_when_next_link_changes(ids):
+    calls = []
+    def transport(url, params):
+        page = params["page[number]"]
+        calls.append(page)
+        assert page < 20, "수집이 끝나지 않는다"
+        return {"data": [srs_item(ids[page % len(ids)], "01", "A")], "links": {"next": f"page={page + 1}"}}
+    client = ReadOnlyPolarionClient(CONFIG, transport=transport)
+    assert len(list(client.iter_workitems("type:srs"))) == len(ids)
+    assert calls == list(range(1, len(ids) + 4))
+    assert any("중단" in warning for warning in client.collection_warnings)
+
+
+def test_one_repeated_page_does_not_drop_later_items():
+    pages = {
+        1: {"data": [srs_item("VP-1", "01", "A")], "links": {"next": "x"}},
+        2: {"data": [srs_item("VP-1", "01", "A")], "links": {"next": "x"}},
+        3: {"data": [srs_item("VP-2", "02", "B")], "links": {}},
+    }
+    client = ReadOnlyPolarionClient(CONFIG, transport=lambda url, params: pages[params["page[number]"]])
+    assert [item["id"] for item in client.iter_workitems("type:srs")] == [pages[1]["data"][0]["id"], pages[3]["data"][0]["id"]]
+    assert not any("중단" in warning for warning in client.collection_warnings)
+
+
+@pytest.mark.parametrize("total", ["3", -1, True])
+def test_invalid_total_count_only_warns(total):
+    client = ReadOnlyPolarionClient(CONFIG, transport=lambda url, params: {
+        "data": [srs_item("VP-1", "01", "A")], "links": {}, "meta": {"totalCount": total}})
+    assert len(list(client.iter_workitems("type:srs"))) == 1
+    assert any("전체 수" in warning for warning in client.collection_warnings)
+
+
+def test_malformed_meta_only_warns():
+    client = ReadOnlyPolarionClient(CONFIG, transport=lambda url, params: {
+        "data": [srs_item("VP-1", "01", "A")], "links": {}, "meta": "invalid"})
+    assert len(list(client.iter_workitems("type:srs"))) == 1
+    assert any("전체 수" in warning for warning in client.collection_warnings)

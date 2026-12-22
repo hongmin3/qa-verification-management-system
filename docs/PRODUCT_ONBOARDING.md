@@ -82,6 +82,12 @@ python scripts/sync_product_knowledge.py --product "Acme Viewer" --upload-to htt
 
 ---
 
+### VXPortView 담당자 PC
+
+포트뷰의 평일 04:00 SRS 수집 예약과 서버 지식 예약은 따로 관리한다. `scripts/install_product_knowledge_schedule.ps1 -Product VXPortView -CheckOnly`로 운영 폴더와 전송 대상을 확인하고, 관리자 PowerShell에서 `-CheckOnly`를 빼면 `QA_VXPortView_Knowledge_Sync`가 등록된다. `QA_KNOWLEDGE_DIR_VXPORTVIEW`를 지정할 때는 SRS 수집 프로필도 같은 폴더를 가리키게 맞춘다.
+
+제품 페이지는 `/knowledge/products/vxportview`다. 사양서와 TC 이름, 마지막 동기화, `지금 수집` 요청을 이 화면에서 확인한다. 포트뷰 스킬 업무 지침과 설치판은 제품 저장소가 관리하는 사내 스킬 사이트로 배포한다.
+
 ## 2. 파일명 규약 — 이것만 지키면 분류는 자동
 
 | 접두사 / 패턴 | 분류 | `documents` 등록 |

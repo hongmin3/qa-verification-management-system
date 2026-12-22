@@ -62,6 +62,7 @@ def test_installed_runner_survives_source_checkout_removal(tmp_path):
               "$script=Join-Path $sourceRoot 'scripts/retry_product_knowledge.py'\n"
               "$hiddenRunner=Join-Path $sourceRoot 'scripts/run_scheduled_python.py'\n"
               f"$Python={quote(sys.executable)}\n$TargetUrl='http://example.invalid'\n"
+              "$Product='VXPortView'\n$taskName='QA_VXPortView_Knowledge_Sync'\n"
               '$workerSources =' + block + '\nWrite-Output $hiddenArguments\n')
     harness = tmp_path / 'copy-worker.ps1'
     harness.write_text(script, encoding='utf-8-sig')
@@ -72,6 +73,8 @@ def test_installed_runner_survives_source_checkout_removal(tmp_path):
     installed_runner = next(target.glob('data/knowledge_retry/worker-*/run_scheduled_python.py'), None)
     assert installed_runner is not None, 'runner must be copied into the installed worker'
     assert str(installed_runner).encode() in result.stdout
+    assert b'--product VXPortView' in result.stdout
+    assert b'QA_VXPortView_Knowledge_Sync-last-error.log' in result.stdout
     readback = tmp_path / 'ran.txt'
     child = subprocess.run([sys.executable, str(installed_runner), '--error-log', str(tmp_path / 'failure.log'),
                             '--', sys.executable, '-c',

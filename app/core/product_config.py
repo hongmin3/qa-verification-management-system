@@ -93,6 +93,7 @@ class KnowledgeSourceConfig(BaseModel):
     """
 
     dir: str = ""
+    published_srs_set: bool = False
     skill_sync: SkillSyncConfig = Field(default_factory=SkillSyncConfig)
     classify: dict[str, list[str]] = Field(default_factory=dict)
     extensions: list[str] = Field(default_factory=list)

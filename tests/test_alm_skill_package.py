@@ -27,6 +27,18 @@ def test_bundle_contains_browser_workflow_and_dynamic_server(tmp_path):
 def test_bundle_rejects_credentials_and_ambiguous_server_url(tmp_path,url):
  with pytest.raises(ValueError):builder().build_skill(url,tmp_path/'skill.zip')
 
+def test_bundle_links_related_specs_when_registering_an_issue(tmp_path):
+    out = tmp_path / "skill.zip"
+    builder().build_skill("https://qa.example.test", out)
+    with zipfile.ZipFile(out) as archive:
+        core = archive.read("alm/SKILL.md").decode()
+        api = archive.read("alm/references/local-issue-api.md").decode().replace("\r\n", "\n")
+    assert "신규 이슈 등록의 기본 작업" in core and "local-issue-api.md#관련-사양-연결" in core
+    section = api.split("## 관련 사양 연결\n", 1)[1].split("\n## ", 1)[0]
+    assert "따로 요청하지 않아도" in section and "relates_to" in section and "linkedworkitems" in section
+    assert "이슈를 다시 등록하지 않고" in section and "연결한 사양 없음" in section
+
+
 def test_bundle_does_not_overwrite_existing_file(tmp_path):
  out=tmp_path/'skill.zip';out.write_bytes(b'preserve')
  with pytest.raises(FileExistsError):builder().build_skill('https://qa.example.test',out)

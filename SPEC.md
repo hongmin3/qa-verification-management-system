@@ -136,7 +136,8 @@ PC 예약과 앱 내장 예약은 한국 시간이다. 서버 cron 은 서버 �
 | 5분마다 (로그인 중) | 담당자 PC 작업 스케줄러(`Bellalun_SharedKnowledge_Request`) | Bellalun 화면 요청 업로드(`scripts/sync_bellalun_shared.py --only-when-requested`) | 서버에 남은 수집 요청(화면 등록·교체, `지금 수집`)이 있을 때만 공통 지침을 내보내고 서버 화면 등록본을 내려받은 뒤 지식 폴더를 올린다. 요청이 없으면 묻기만 하고 끝난다. 매일 업로드는 10:10 예약(`Bellalun_SharedKnowledge_Sync`)이 한다 | 서버 `/knowledge/products/bellalun-viewer`, PC `data/knowledge_retry/` | 화면 상태 표시 | REQ-KNOW-024, REQ-BELLALUNSHARED-001 |
 | 10:00 (평일) | 담당자 PC 작업 스케줄러(`Redmine 24시간 알림 자동화`) | Redmine 알림. 다른 저장소 redmine-handler-notifier 의 기능 | 마지막 알림 뒤에 바뀐 Open 이슈를 담당자별로 모은다. 월요일에는 전체 Open 이슈를 모은다 | 그 저장소의 `logs/` | 켜 두었을 때만 Teams 메시지 | 이 저장소 밖 |
 | 10:20 (평일), 로그온 15분 뒤 | 담당자 PC 작업 스케줄러(`QA_SRS_Collect`) | SRS 수집·PDF 배포(`scripts/collect_srs_spec.py`) 뒤 사양서 동기화(`scripts/sync_vxvue_spec.py`) | Polarion SRS를 수집하고 PDF를 만든다. 최종 경로의 읽기·페이지·해시를 검사한 뒤 지식 폴더와 동기화 완료본에 놓는다. 이어서 같은 작업의 두 번째 동작이 새 사양서 PDF 를 서버에 등록하고 이전 판을 지운다. 그날 완료본이 있으면 다시 수집하지 않는다 | `output/srs_crawler/`, 지식 폴더, 서버 Knowledge 목록, `output/logs/sync_vxvue_spec.log` | 분석·메일은 기존 QA Agent가 담당 | REQ-SYNC-003, REQ-SYNC-001 |
-| 04:00 (평일), 로그온 5분 뒤 | 담당자 PC 작업 스케줄러(`QA_SRS_Collect_VXPortView`) | VXPortView SRS 수집·세트 배포(`scripts/collect_srs_spec.py --profile vxportview`) | ALM VXPortView 프로젝트에서 Resolution이 비어 있는 SRS를 수집해 PDF·Markdown·`srs-export.json` 한 세트를 만들고 제품 자동화 저장소의 VXPortView 지식 폴더에 배포한다. 사양이 그대로면 파일을 바꾸지 않는다. 서버에는 올리지 않는다. 그날 04:00 이후 완료본이 있으면 다시 수집하지 않는다. PC가 꺼져 있었으면 켜진 뒤 가장 빠르게 돈다 | `output/srs_crawler/vxportview/`, `data/srs_crawler/vxportview/snapshots/`, VXPortView 지식 폴더 | 없음 | REQ-SYNC-003 |
+| 04:00 (평일), 로그온 5분 뒤 | 담당자 PC 작업 스케줄러(`QA_SRS_Collect_VXPortView`) | VXPortView SRS 수집·세트 배포(`scripts/collect_srs_spec.py --profile vxportview`) | ALM VXPortView 프로젝트에서 Resolution이 비어 있는 SRS를 수집해 PDF·Markdown·`srs-export.json` 한 세트를 만들고 제품 자동화 저장소의 VXPortView 지식 폴더에 배포한다. 사양이 그대로면 파일을 바꾸지 않는다. 서버 등록은 별도 지식 동기화가 맡는다(REQ-SYNC-005). 그날 04:00 이후 완료본이 있으면 다시 수집하지 않는다. PC가 꺼져 있었으면 켜진 뒤 가장 빠르게 돈다 | `output/srs_crawler/vxportview/`, `data/srs_crawler/vxportview/snapshots/`, VXPortView 지식 폴더 | 없음 | REQ-SYNC-003 |
+| 10:00 (매일, KST), 5분마다 확인 | 담당자 PC 작업 스케줄러(`QA_VXPortView_Knowledge_Sync`) | VXPortView 화면 등록본을 내려받고 지식 폴더를 서버에 동기화 | 새 SRS 세트나 화면 요청이 있으면 정기 시각과 관계없이 다음 확인에서 처리한다. 실패하면 15분 뒤 다시 시도한다 | 서버 `/knowledge/products/vxportview`, PC `data/knowledge_retry/` | 화면 상태 표시 | REQ-SYNC-005 |
 
 ```flow
 04:00 서버: QA Intelligence Agent 일일 점검 -> Polarion 직접 조회 -> 스냅샷 비교·변경 이벤트 -> 바뀐 것만 분석 -> 요약 메일
@@ -6962,9 +6963,7 @@ python scripts/sync_vxvue_spec.py [--target-url http://<서버 주소>:24357] [-
 
 프로필(`config/srs-crawler-<프로필>.yaml`)은 지식 폴더를 `knowledge_folder`로 직접 적을 수 있다. 적으면 제품 설정의 지식 폴더 대신 이 값을 쓴다. 절대 경로만 받고, 상대 경로면 설정 오류로 끝낸다.
 
-> **예시** VXPortView 프로필(`vxportview`)은 제품 설정을 만들지 않고 지식 폴더를 직접 적는다. 그래서 웹 앱의 제품 목록과 서버 지식 동기화에 VXPortView가 생기지 않는다.
-
-이유: 제품 설정 파일이 있으면 웹 앱과 서버 동기화가 그 제품을 대상으로 삼는다. VXPortView는 PC의 TC 작업에만 사양서가 필요하다.
+> **예시** VXPortView 프로필(`vxportview`)의 명시 경로는 수집 작업의 지식 폴더다. 서버 등록을 맡는 제품 설정과 같은 폴더를 가리킨다(REQ-SYNC-005).
 
 **VXPortView 사양서 세트** 프로필에 `export_markdown: true`가 있으면 PDF와 같은 수집 기록으로 Markdown과 내보내기 기록(`srs-export.json`)을 함께 만든다. 세 파일은 한 세트다. 다른 프로필은 PDF만 만든다.
 
@@ -7030,7 +7029,7 @@ python scripts/sync_vxvue_spec.py [--target-url http://<서버 주소>:24357] [-
    > **예외** 지우려고 옮긴 보관 폴더가 이번 실행의 것이 아니면(그 사이 다른 폴더로 바뀌었으면) 원래 이름으로 되돌린다. 그 이름에 이미 다른 폴더가 있으면 덮어쓰지 않고 준비 폴더(`.srs-publish-*`)에 남기며 경고한다.
 
    정상 배포 후에만 완료 manifest와 날짜별 PDF를 `output/srs_crawler/YYYY-MM-DD/`에 공개한다. 진행 중 산출물은 동기화 대상에 넣지 않는다.
-6. 같은 작업의 두 번째 동작인 사양서 동기화(REQ-SYNC-001)와 지식 폴더 업로드(REQ-SYNC-002)가 완료본을 서버로 보낸다. 기존 문서 보관본은 자동 삭제하지 않는다.
+6. VXvue는 사양서 동기화(REQ-SYNC-001)와 지식 폴더 업로드(REQ-SYNC-002)로 완료본을 서버에 보낸다. VXPortView는 전용 지식 동기화(REQ-SYNC-005)로 완료본을 서버에 보낸다. 기존 문서 보관본은 자동 삭제하지 않는다.
 
 **결과** 실행 manifest는 수집·재사용 여부, 검증 항목, 파일별 페이지·크기·SHA-256, 배포 여부를 기록한다. CLI는 정상 완료 0, 실패·중복 실행 1, 설정 미비 2로 끝난다.
 
@@ -7181,6 +7180,22 @@ CLI 출력은 `[제품] 상태 — 상세` 한 줄로 시작한다. 이어서 "�
 이유: 같은 문서의 여러 리비전 중 무엇이 최신인지는 이웃 파일을 봐야 안다.
 
 - PC 경로를 서버 등록에 넣지 않는다.
+
+### REQ-SYNC-005 VXPortView 서버 지식 동기화
+
+**하는 일** 담당자가 서버 Knowledge에서 VXPortView의 현재 ALM 사양서와 TC를 보고, 화면에서 관리하는 자료를 PC의 지식 폴더와 맞춘다.
+
+**순서**
+
+1. SRS 수집 작업이 기존 방식으로 PDF, Markdown, 내보내기 기록을 같은 폴더에 저장한다(REQ-SYNC-003).
+2. 지식 동기화가 내보내기 기록의 날짜, 파일 두 개와 SHA-256을 검사한다. PDF를 복사할 때는 수집기와 같은 폴더 잠금을 쓴다.
+3. PDF, 최신 TC, 작성 기준과 분류되는 최상위 문서를 공통 동기화로 등록한다. Markdown과 내보내기 기록은 로컬에서 같은 판을 검증하는 데 쓴다. 이전판 폴더와 참고 제품의 TC 폴더는 로컬에 둔다.
+4. 화면에서 등록한 TC와 매뉴얼 등을 공통 규칙대로 내려받는다(REQ-SYNC-004). 화면에서는 수집기가 관리하는 사양서를 교체할 수 없다.
+5. 하루 한 번 동기화한다. SRS 기록이 바뀌거나 화면 요청이 들어오면 다음 5분 확인에서 처리한다. 실패하면 15분 뒤 다시 시도한다.
+
+**결과** 제품 상세에서 등록된 사양서와 파일 판을 확인한다. SRS 세트가 틀리면 이번 업로드를 멈추고 서버는 앞서 등록한 사양서를 계속 보여 준다.
+
+**지킬 것** VXvue 예약과 포트뷰 SRS 수집 시간은 유지한다. 지식 등록으로 VXPortView의 AI 분석을 켜지 않는다. 포트뷰 스킬의 현재 업무 지침은 제품 저장소의 사내 스킬 배포 경로를 사용한다.
 
 ### REQ-SYNC-004 서버 화면 등록본을 지식 폴더로 내려받기
 
@@ -10155,6 +10170,10 @@ REQ-SYNC-002를 `tests/test_knowledge_upload.py`, `tests/test_product_knowledge_
 
 이 검사들은 해당 코드를 빼면 실패하는 것까지 확인했다(2026-09-29).
 
+### TEST-SYNC-005
+
+VXPortView의 실제 문서 이름과 같은 형식의 시험 파일을 만든다. 최신 PDF와 최신 TC만 같은 문서의 현재 판으로 선택하며 작업 기준은 QA 규칙으로 분류되는지 확인한다. 잘못된 해시와 빠진 파일에서 업로드를 막고, 새 SRS 세트는 당일 성공 후에도 한 번 더 동기화하는지 확인한다.
+
 ### TEST-SYNC-004
 
 REQ-SYNC-004 와 REQ-KNOW-012 의 시각 비교 규칙을 `tests/test_knowledge_pull.py` 로 확인한다. 지식 폴더·보관 폴더·서버 DB 는 모두 임시 폴더이고, 서버는 실제 라우터를 `TestClient` 로 띄운다. 운영 호출은 없다. 시각은 테스트가 정한 값만 쓴다.
@@ -10686,6 +10705,7 @@ Docker Compose 실행을 사람이 확인한다(REQ-HUBOPS-012).
 | REQ-SYNC-001 | `app/modules/knowledge/vxvue_spec_sync.py`, `scripts/sync_vxvue_spec.py`, `config/products/vxvue.yaml` | TEST-SYNC-001: `tests/test_vxvue_spec_sync.py`, `tests/test_sync_vxvue_spec_cli.py`, `tests/test_knowledge_screens.py` | implemented |
 | REQ-SYNC-003 | `app/modules/knowledge/srs_crawler/pipeline.py`, `app/modules/knowledge/srs_crawler/publish.py`, `app/modules/knowledge/srs_crawler/run_lock.py`, `app/modules/knowledge/srs_crawler/config.py`, `scripts/collect_srs_spec.py`, `config/srs-crawler.yaml`, `config/srs-crawler-vxportview.yaml`, `app/modules/knowledge/srs_crawler/problem_state.py`, `scripts/install_srs_schedule.ps1`, `scripts/install_vxportview_srs_schedule.ps1` | TEST-SYNC-003: `tests/test_srs_crawler.py`, `tests/srs_crawler/test_richtext.py`, `tests/srs_crawler/test_render_recovery.py`, `tests/srs_crawler/test_validate.py` | verified |
 | REQ-SYNC-002 | `app/core/knowledge_push.py`, `app/core/knowledge_upload.py`, `scripts/retry_product_knowledge.py`, `scripts/install_product_knowledge_schedule.ps1`, `scripts/run_scheduled_python.py`, `app/core/knowledge_retry.py` | TEST-SYNC-002: `tests/test_knowledge_upload.py`, `tests/test_knowledge_sync_integrity.py`, `tests/test_product_knowledge_retry.py`, `tests/test_product_knowledge_retry_script.py`, `tests/test_hidden_schedule.py` | verified |
+| REQ-SYNC-005 | `config/products/vxportview.yaml`, `app/core/knowledge_push.py`, `app/core/knowledge_retry.py`, `scripts/install_product_knowledge_schedule.ps1` | `tests/test_vxportview_knowledge.py`, `tests/test_product_knowledge_retry.py` | verified |
 | REQ-SYNC-004 | `app/core/knowledge_push.py`, `app/modules/knowledge/router.py`, `app/core/knowledge_registry.py` | TEST-SYNC-004: `tests/test_knowledge_pull.py` | verified |
 | NFR-SEC-002 | `app/core/config.py`, `app/core/secrets_loader.py`, `app/core/notifier.py`, `scripts/deploy.ps1` | TEST-SEC-002: `tests/test_secrets_file.py` | implemented |
 | NFR-SEC-003 | `app/core/knowledge_upload.py`, `app/core/uploads.py`, `app/modules/knowledge/router.py` | TEST-SEC-003: `tests/test_knowledge_upload.py` | implemented |

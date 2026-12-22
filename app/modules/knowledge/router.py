@@ -188,6 +188,8 @@ def _register(config, kind: str, file: UploadFile, replace_id: int | None, sourc
     """
     if kind not in REGISTERABLE_KINDS:
         raise HTTPException(400, f"등록할 수 없는 종류입니다: {kind}")
+    if kind == "specification" and config.knowledge_source.published_srs_set:
+        raise HTTPException(409, "이 사양서는 담당자 PC의 SRS 수집과 지식 동기화에서 등록합니다.")
     replace_id = _current_replace_id(config, kind, replace_id, replace_name)
     uploaded_name = file.filename or ""
     try:
@@ -477,6 +479,8 @@ def delete_document(document_id: int, source: str = Form(""), next: str = Form("
     if not document:
         raise HTTPException(404, "문서를 찾을 수 없습니다.")
     config = resolve_config(document["product"])
+    if config is not None and document["kind"] == "specification" and config.knowledge_source.published_srs_set:
+        raise HTTPException(409, "이 사양서는 담당자 PC의 SRS 수집과 지식 동기화에서 관리합니다.")
     if config is not None and document["kind"] in REGISTERABLE_KINDS and not registered_by_person(document):
         configured = config.source_of(document["kind"])
         declared = normalize_source(source) if source.strip() else SOURCE_MANUAL

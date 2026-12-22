@@ -20,7 +20,8 @@ def _requested(check_request):
         return ""
 
 
-def run_due(product, target_url, *, state_dir, now=None, push=None, check_request=None, daily=True):
+def run_due(product, target_url, *, state_dir, now=None, push=None, check_request=None, daily=True,
+            published_srs_record=None):
     """`daily=False` 이면 매일 업로드를 하지 않고 화면 수집 요청만 처리한다 (REQ-SYNC-002, REQ-KNOW-024).
 
     매일 업로드를 다른 예약이 맡는 제품(Bellalun 은 지침 내보내기와 함께 10:10 에 올린다)에 쓴다.
@@ -55,12 +56,21 @@ def run_due(product, target_url, *, state_dir, now=None, push=None, check_reques
             due_date = today if now.astimezone(KST).hour >= DAILY_HOUR else today - timedelta(days=1)
             # A screen request the PC has not handled yet runs now, whatever the daily schedule says.
             request = _requested(check_request)
+            srs_hash = ""
+            if published_srs_record is not None:
+                try:
+                    srs_hash = hashlib.sha256(published_srs_record.read_bytes()).hexdigest()
+                except OSError:
+                    pass  # A publish may be swapping the set. The next poll will read it.
+            srs_changed = bool(srs_hash and srs_hash != state.get("published_srs_sha256"))
             next_retry = state.get("next_retry_at")
             waiting = bool(next_retry and now < datetime.fromisoformat(next_retry))
-            if request and request != state.get("handled_request"):
+            if (request and request != state.get("handled_request")) or srs_changed:
                 # 실패 뒤 같은 요청도 15분 재시도 간격을 지킨다. 매분 실패를 되풀이하지 않는다 (REQ-KNOW-021).
                 if waiting:
                     return {"status": "NOT_DUE", "detail": "15분 재시도 대기", "next_retry_at": next_retry}
+                if request == state.get("handled_request"):
+                    request = ""
             else:
                 request = ""
                 if not daily:
@@ -82,6 +92,8 @@ def run_due(product, target_url, *, state_dir, now=None, push=None, check_reques
                 state["handled_request"] = request
             if result["status"] == "SUCCESS":
                 state.update(completed_date=due_date.isoformat(), last_success_at=now.isoformat(), next_retry_at=None)
+                if srs_hash:
+                    state["published_srs_sha256"] = srs_hash
             else:
                 state["next_retry_at"] = (now + timedelta(minutes=15)).isoformat()
             temporary = path.with_suffix(".tmp")

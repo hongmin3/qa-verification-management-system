@@ -79,7 +79,7 @@ def load_config(root: Path | None = None, *, profile: str = '') -> Config:
         raise ConfigError('수집할 projects가 없습니다.')
     partition = raw.get('partition', {})
     # 프로필의 knowledge_folder가 제품 설정의 지식 폴더를 덮어쓴다. 웹 앱 제품 목록에 올리지 않는
-    # 제품(VXPortView)은 제품 설정 없이 이 값만 둔다. 상대 경로는 받지 않는다.
+    # 프로필에서 제품 기본 경로를 바꿀 수 있다. 상대 경로는 받지 않는다.
     folder = raw.get('knowledge_folder') or ''
     if folder:
         if not Path(folder).is_absolute():
