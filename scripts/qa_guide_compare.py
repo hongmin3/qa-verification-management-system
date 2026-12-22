@@ -343,9 +343,9 @@ def evaluator_cli(settings):
 
 
 def claude_arguments(settings):
-    """Claude Code uses the shared `ai.claude` command and model; the comparison may set its own effort."""
+    """Claude Code uses the shared `ai.claude` settings unless the comparison sets its own model or effort."""
     command = resolve_command(str(settings.get("ai.claude.command", "claude")))
-    model = settings.get("ai.claude.models.standard")
+    model = settings.get("guide_evaluation.claude_model") or settings.get("ai.claude.models.standard")
     executable = shutil.which(command)
     if not executable or not model:
         raise ValueError("지침 비교를 실행할 Claude 실행 파일 또는 모델 설정을 찾지 못했습니다.")

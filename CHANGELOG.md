@@ -2,7 +2,8 @@
 
 ## 2026-12-22 지침 업로드 전 비교의 Claude 지원
 
-- REQ-VXVUECHATBOT-028: 통합 QA 지침을 올리기 전 비교 질문에 Claude Code도 답할 수 있다. `config.yaml`의 `guide_evaluation.cli`로 고르며 지금 값은 `claude`다. 질문, 채점 기준, 차단 규칙은 그대로다.
+- REQ-VXVUECHATBOT-028: 통합 QA 지침을 올리기 전 비교 질문에 Claude Code도 답할 수 있다. `config.yaml`의 `guide_evaluation.cli`로 고르며 지금 값은 `claude`다. 질문과 차단 규칙은 그대로다.
+- REQ-VXVUECHATBOT-026: 필요한 지침 섹션이 모두 들어 있는 상위 섹션을 끝까지 읽은 답변도 지침을 읽은 것으로 채점한다(사용자 결정). 예를 들어 `verify`에는 `tc` 전체가 들어 있다. 덜 읽은 답변은 전과 같이 실패다.
 - REQ-VXVUECHATBOT-026: 사양서2가 261222 판으로 바뀌어 기준 쪽이 두 쪽 당겨졌다. 원문을 다시 확인해 OID 화면은 85쪽, Stitch 조건은 80쪽으로 고쳤다. 정답 값은 바뀌지 않았다.
 
 ## 2026-12-10 VXPortView 사양서 세트

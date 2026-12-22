@@ -27,10 +27,11 @@ vxvue_chatbot:
   max_request_bytes: 209715200
 
 # 통합 QA 지침 업로드 전 비교 질문에 답할 AI (REQ-VXVUECHATBOT-028).
-# claude 는 ai.claude 의 실행 파일과 모델(standard)을, codex 는 ~/.codex/config.toml 의 모델을 쓴다.
+# claude 는 ai.claude 의 실행 파일을, codex 는 ~/.codex/config.toml 의 모델을 쓴다.
 guide_evaluation:
   cli: "claude"
-  # medium 은 지침 섹션을 잘못 고르는 일이 잦아 문항 두세 건이 흔들린다(2026-12-22 실측). 비우면 ai.claude.effort.
+  # 비우면 ai.claude 의 standard 모델과 effort. 현재 지침으로 반복 측정해 답이 가장 고른 값을 골랐다(2026-12-22).
+  claude_model: "claude-opus-5-6"
   claude_effort: "high"
 
 storage:

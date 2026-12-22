@@ -212,21 +212,30 @@ def objects(value):
 
 
 def workflow_end(case, calls, sid):
-    offset = 0
+    """Index of the call that finishes a guide section covering `case.section`.
+
+    A broader section counts when the server lists the required one in `selected_sections`
+    (`verify` contains all of `tc`). Every page of that section must have been read in order.
+    """
+    offsets = {}
     for index, call in enumerate(calls):
         args = call["arguments"]
-        if not successful(call) or call["tool"] != case.prefix + "get_workflow" or (
-            args.get("section"), args.get("offset", 0), args.get("exclude_core", False)
-        ) != (case.section, offset, False):
+        section = args.get("section")
+        offset = offsets.get(section, 0)
+        if (not successful(call) or call["tool"] != case.prefix + "get_workflow" or not isinstance(section, str)
+                or (args.get("offset", 0), args.get("exclude_core", False)) != (offset, False)):
             continue
         for value in payloads(call):
-            if value.get("snapshot_id") != sid or value.get("section") != case.section or not value.get("text"):
+            if value.get("snapshot_id") != sid or value.get("section") != section or not value.get("text"):
+                continue
+            covered = value.get("selected_sections")
+            if section != case.section and not (isinstance(covered, list) and case.section in covered):
                 continue
             next_offset = value.get("next_offset")
             if value.get("truncated") is False and not next_offset:
                 return index
             if value.get("truncated") is True and type(next_offset) is int and next_offset > offset:
-                offset = next_offset
+                offsets[section] = next_offset
                 break
     return None
 

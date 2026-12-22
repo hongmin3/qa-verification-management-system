@@ -154,7 +154,8 @@ def test_evaluator_setting_accepts_only_known_cli(monkeypatch):
     monkeypatch.setattr(guide.shutil, "which", lambda name: "found/" + name)
     args = guide.claude_arguments(settings)
     assert (args.claude, args.model, args.effort) == ("found/claude", "model-x", "medium")
-    assert guide.claude_arguments({**settings, "guide_evaluation.claude_effort": "high"}).effort == "high"
+    own = guide.claude_arguments({**settings, "guide_evaluation.claude_effort": "high", "guide_evaluation.claude_model": "model-y"})
+    assert (own.model, own.effort) == ("model-y", "high")
     monkeypatch.setattr(guide.shutil, "which", lambda name: None)
     with pytest.raises(ValueError, match="Claude"):
         guide.claude_arguments(settings)
@@ -196,6 +197,31 @@ def test_claude_run_is_isolated_and_graded_from_recorded_calls(monkeypatch):
     assert run([{"status": "in_progress"}])["status"] == "RUN_ERROR"
     assert run([done], is_error=True)["status"] == "RUN_ERROR"
     assert run([done], subtype="error_max_turns")["status"] == "RUN_ERROR"
+
+
+def test_broader_guide_section_counts_only_when_it_covers_the_required_one_and_is_read_to_the_end():
+    """Validates REQ-VXVUECHATBOT-026."""
+    evals = guide.evals
+    case = next(case for case in evals.CASES if case.id == "vxvue-windows-update")
+    assert case.section == "tc"
+
+    def page(section, covered, offset, following, **extra):
+        value = {"snapshot_id": "s", "section": section, "selected_sections": covered, "text": "지침",
+                 "truncated": following is not None, "next_offset": following}
+        return {"tool": "get_workflow", "status": "completed", "result": guide.workflow_result(value),
+                "arguments": {"section": section, "offset": offset, **extra}}
+
+    broad = ["core", "issue", "tc", "verify", "spec"]
+    first, last = page("verify", broad, 0, 100), page("verify", broad, 100, None)
+    assert evals.workflow_end(case, [first, last], "s") == 1
+    assert evals.workflow_end(case, [page("tc", ["core", "tc", "spec"], 0, None)], "s") == 0
+    assert evals.workflow_end(case, [first], "s") is None
+    assert evals.workflow_end(case, [last], "s") is None
+    assert evals.workflow_end(case, [page("issue", ["core", "issue", "spec"], 0, None)], "s") is None
+    assert evals.workflow_end(case, [page("verify", None, 0, None)], "s") is None
+    assert evals.workflow_end(case, [page("verify", broad, 0, None, exclude_core=True)], "s") is None
+    assert evals.workflow_end(case, [first, page("issue", ["core", "issue", "spec"], 100, None)], "s") is None
+    assert evals.workflow_end(case, [first, last], "other") is None
 
 
 def test_document_response_cannot_leak_previous_rules():
