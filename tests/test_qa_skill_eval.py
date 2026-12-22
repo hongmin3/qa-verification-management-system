@@ -17,7 +17,7 @@ SPEC_PAGE_BLOCK = {"type": "image", "mimeType": "image/png", "data": base64.b64e
 
 @pytest.fixture(autouse=True)
 def reviewed_pages(monkeypatch):
-    monkeypatch.setattr(evals, "REVIEWED_SPECIFICATION_PAGES", {page: sha256(SPEC_PAGE).hexdigest() for page in (82, 87)})
+    monkeypatch.setattr(evals, "REVIEWED_SPECIFICATION_PAGES", {page: sha256(SPEC_PAGE).hexdigest() for page in (80, 85)})
 
 
 def with_specification(case, document=SPEC_DOCUMENT):

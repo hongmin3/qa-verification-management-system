@@ -118,6 +118,86 @@ def test_bridge_renders_candidate_only_and_pins_document_queries(monkeypatch):
         assert len(seen) == 2
 
 
+def test_bridge_records_calls_per_run_and_rejects_unknown_runs(monkeypatch):
+    def upstream(client, config, message):
+        return {"jsonrpc": "2.0", "id": message["id"], "result": guide.workflow_result({"text": "운영"})}
+
+    monkeypatch.setattr(guide, "rpc", upstream)
+    recorded = {"one": [], "two": []}
+    with guide.preview_bridge(None, {}, "get_workflow", lambda *_: {"text": "후보"}, {"id": "fixed"},
+                              {"vxvue-ai": "fixed"}, evidence_documents=set(), recorded=recorded) as bridge, \
+            httpx.Client(trust_env=False) as client:
+        def call(path, name="get_workflow", sid="fixed"):
+            return client.post(f"{bridge}/{path}", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": name, "arguments": {"snapshot_id": sid}}})
+
+        call("baseline/one")
+        call("candidate/two")
+        call("candidate/two", sid="other")
+        assert call("candidate/missing").status_code == 404
+        assert call("other/one").status_code == 404
+        call("baseline")
+    assert [len(calls) for calls in recorded.values()] == [1, 2]
+    assert guide.evals.successful(recorded["one"][0])
+    assert next(guide.evals.payloads(recorded["one"][0]))["text"] == "운영"
+    assert next(guide.evals.payloads(recorded["two"][0]))["text"] == "후보"
+    assert recorded["two"][1]["status"] == "completed" and not guide.evals.successful(recorded["two"][1])
+
+
+def test_evaluator_setting_accepts_only_known_cli(monkeypatch):
+    settings = {"guide_evaluation.cli": "claude", "ai.claude.command": "claude", "ai.claude.effort": "medium",
+                "ai.claude.models.standard": "model-x"}
+    assert guide.evaluator_cli(settings) == "claude"
+    assert guide.evaluator_cli({}) == "codex"
+    with pytest.raises(ValueError, match="guide_evaluation.cli"):
+        guide.evaluator_cli({"guide_evaluation.cli": "other"})
+    monkeypatch.setattr(guide.shutil, "which", lambda name: "found/" + name)
+    args = guide.claude_arguments(settings)
+    assert (args.claude, args.model, args.effort) == ("found/claude", "model-x", "medium")
+    assert guide.claude_arguments({**settings, "guide_evaluation.claude_effort": "high"}).effort == "high"
+    monkeypatch.setattr(guide.shutil, "which", lambda name: None)
+    with pytest.raises(ValueError, match="Claude"):
+        guide.claude_arguments(settings)
+
+
+def test_claude_run_is_isolated_and_graded_from_recorded_calls(monkeypatch):
+    evals = guide.evals
+    case = evals.CASES[0]
+    seen = {}
+
+    def stream(**final):
+        events = [{"type": "system", "subtype": "init", "model": "model-x-1"},
+                  {"type": "result", "subtype": "success", "is_error": False, "structured_output": {"answer": 1}, **final}]
+        return "\n".join(guide.json.dumps(event) for event in events)
+
+    def execute(cmd, **kwargs):
+        seen.update(cmd=cmd, **kwargs)
+        return SimpleNamespace(stdout=seen["stdout"], returncode=0)
+
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(evals.subprocess, "run", execute)
+    monkeypatch.setattr(evals, "grade", lambda case, calls, answer: {"case": case.id, "status": "PASS",
+                                                                      "answer": answer, "tool_calls": len(calls)})
+    args = SimpleNamespace(claude="claude", model="model-x", effort="medium", timeout=5)
+
+    def run(calls, **final):
+        seen["stdout"] = stream(**final)
+        return evals.run_claude_case(case, args, skill=b"skill", preview_url="http://127.0.0.1/x", calls=calls)
+
+    done = {"status": "completed"}
+    report = run([done])
+    assert (report["status"], report["answer"], report["tool_calls"], report["model"]) == (
+        "PASS", {"answer": 1}, 1, "model-x-1")
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--setting-sources") + 1] == "" and cmd[cmd.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in cmd and "CLAUDECODE" not in seen["env"]
+    allowed, denied = (set(cmd[cmd.index(flag) + 1].split(",")) for flag in ("--allowedTools", "--disallowedTools"))
+    assert allowed == {f"mcp__{evals.SERVER}__{tool}" for tool in case.tools} and not allowed & denied
+    assert run([{"status": "in_progress"}])["status"] == "RUN_ERROR"
+    assert run([done], is_error=True)["status"] == "RUN_ERROR"
+    assert run([done], subtype="error_max_turns")["status"] == "RUN_ERROR"
+
+
 def test_document_response_cannot_leak_previous_rules():
     document = next(iter(guide.EVIDENCE_DOCUMENTS))
     response = {"result": guide.workflow_result({"results": [

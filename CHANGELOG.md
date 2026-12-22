@@ -1,5 +1,10 @@
 # 변경 이력
 
+## 2026-12-22 지침 업로드 전 비교의 Claude 지원
+
+- REQ-VXVUECHATBOT-028: 통합 QA 지침을 올리기 전 비교 질문에 Claude Code도 답할 수 있다. `config.yaml`의 `guide_evaluation.cli`로 고르며 지금 값은 `claude`다. 질문, 채점 기준, 차단 규칙은 그대로다.
+- REQ-VXVUECHATBOT-026: 사양서2가 261222 판으로 바뀌어 기준 쪽이 두 쪽 당겨졌다. 원문을 다시 확인해 OID 화면은 85쪽, Stitch 조건은 80쪽으로 고쳤다. 정답 값은 바뀌지 않았다.
+
 ## 2026-12-10 VXPortView 사양서 세트
 
 - REQ-SYNC-003: VXPortView 수집이 PDF와 같은 기록에서 Markdown과 `srs-export.json`을 함께 만들어 한 세트로 배포한다. 세 파일은 함께 교체하고 이전 세트는 `_이전판`에 함께 보관한다. 최종 검사가 틀리면 세 파일이 모두 이전 세트로 돌아온다.

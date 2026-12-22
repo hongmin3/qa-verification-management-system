@@ -68,6 +68,8 @@ VXvue의 이미지 페이지와 Stitch Image 사례는 운영 서버의 전체 �
 
 새 실패, 통과 횟수 감소, 자료 판 불일치, 후보 지침 미조회는 업로드를 차단한다. 통과하면 채점한 원문 바이트를 전송한다. 지침이 같은 정기 수집은 운영 커밋의 지침 해시를 확인한 뒤 모델 평가를 건너뛴다. 보고서는 `%LOCALAPPDATA%\QA-Skill-Eval\comparisons`에 저장된다.
 
+질문에 답할 AI는 `config.yaml`의 `guide_evaluation.cli`에서 `claude` 또는 `codex`로 고른다. Claude는 `ai.claude`의 모델과 `guide_evaluation.claude_effort`의 추론 강도로 두 판을 모두 실행한다. 운영 MCP 주소는 어느 쪽이든 Codex 설정에서 읽는다. 배포 스크립트의 스킬 비교(`qa_skill_compare.py`)는 Codex만 쓴다.
+
 실행 PC에는 기존 Codex 운영 MCP 설정과 `.deploy.env` SSH 설정이 필요하다. 새 VXvue 예약 작업자 사본은 관리자 PowerShell에서 `scripts/install_product_knowledge_schedule.ps1`로 갱신한다. Bellalun 예약과 수동 수집은 프로젝트에서 실행되는 `sync_bellalun_shared.py` 및 `sync_product_knowledge.py` 경로에서 이 게이트를 사용한다.
 
 ## Regression 추천 평가 종료 안내

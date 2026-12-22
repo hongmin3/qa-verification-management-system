@@ -26,6 +26,13 @@ vxvue_chatbot:
   max_file_bytes: 52428800
   max_request_bytes: 209715200
 
+# 통합 QA 지침 업로드 전 비교 질문에 답할 AI (REQ-VXVUECHATBOT-028).
+# claude 는 ai.claude 의 실행 파일과 모델(standard)을, codex 는 ~/.codex/config.toml 의 모델을 쓴다.
+guide_evaluation:
+  cli: "claude"
+  # medium 은 지침 섹션을 잘못 고르는 일이 잦아 문항 두세 건이 흔들린다(2026-12-22 실측). 비우면 ai.claude.effort.
+  claude_effort: "high"
+
 storage:
   # DB 는 data/app.db 로 고정이다(app/core/storage.py, scripts/backup_data.py).
   upload_dir: "data/uploads"

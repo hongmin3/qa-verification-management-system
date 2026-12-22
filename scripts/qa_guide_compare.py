@@ -26,6 +26,8 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from app.core.claude_cli import resolve_command
+from app.core.config import get_settings
 from scripts import qa_skill_compare as gate, qa_skill_eval as evals
 
 
@@ -232,7 +234,9 @@ def renderer(client, config, product, before):
 
 
 @contextmanager
-def preview_bridge(client, config, tool, render, candidate, snapshots, *, evidence_documents, preview_id=None):
+def preview_bridge(client, config, tool, render, candidate, snapshots, *, evidence_documents, preview_id=None,
+                   recorded=None):
+    """`recorded` maps a run id to its calls. A run adds its id to the path: `<url>/<variant>/<run id>`."""
     token = secrets.token_urlsafe(24)
     library_status = {sid: status for library, status in gate.STATUS_TOOLS.items() if (sid := snapshots.get(library))}
     cached = {}
@@ -262,10 +266,13 @@ def preview_bridge(client, config, tool, render, candidate, snapshots, *, eviden
         do_DELETE = do_GET
 
         def do_POST(self):
-            if self.path not in (f"/{token}/baseline", f"/{token}/candidate"):
+            parts = self.path.strip("/").split("/")
+            run = recorded.get(parts[2]) if recorded is not None and len(parts) == 3 else None
+            if (len(parts) < 2 or parts[0] != token or parts[1] not in ("baseline", "candidate")
+                    or (len(parts) != 2 and run is None)):
                 self.send_error(404)
                 return
-            message = {}
+            message, call = {}, None
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 if not 0 < size <= 262144:
@@ -274,6 +281,10 @@ def preview_bridge(client, config, tool, render, candidate, snapshots, *, eviden
                 method, params = message["method"], message.get("params", {})
                 if method == "tools/call":
                     name, args = params["name"], params.get("arguments", {})
+                    if run is not None:
+                        call = {"type": "mcp_tool_call", "server": evals.SERVER, "tool": name, "arguments": args,
+                                "status": "in_progress"}
+                        run.append(call)
                     if name not in PREVIEW_TOOLS:
                         raise ValueError("평가에 허용한 읽기 도구만 사용할 수 있습니다.")
                     document_query = name.removeprefix("bellalun_").removeprefix("xipl_") in DOCUMENT_QUERIES
@@ -284,7 +295,7 @@ def preview_bridge(client, config, tool, render, candidate, snapshots, *, eviden
                                   "xipl_get_status" if name.startswith("xipl_") else "get_status")
                         if library_status.get(args["snapshot_id"]) != status:
                             raise ValueError("평가 시작 때 확인한 자료 판을 사용하세요.")
-                    if name == tool and self.path.endswith("/candidate"):
+                    if name == tool and parts[1] == "candidate":
                         if args.get("snapshot_id") != candidate["id"]:
                             raise ValueError("후보 지침에 고정된 자료 판을 사용하세요.")
                         raw = render(candidate, {key: value for key, value in args.items() if key != "snapshot_id"})
@@ -304,6 +315,8 @@ def preview_bridge(client, config, tool, render, candidate, snapshots, *, eviden
             except (ValueError, KeyError, AttributeError, TypeError, OSError, httpx.HTTPError):
                 reply = {"jsonrpc": "2.0", "id": message.get("id") if isinstance(message, dict) else None,
                          "error": {"code": -32000, "message": "미리보기 자료 판 또는 읽기 연결을 확인하세요."}}
+            if call is not None:
+                call.update(result=(reply or {}).get("result"), error=(reply or {}).get("error"), status="completed")
             data = json.dumps(reply, ensure_ascii=False).encode("utf-8") if reply is not None else b""
             self.send_response(200 if data else 202)
             self.send_header("Content-Type", "application/json")
@@ -322,15 +335,25 @@ def preview_bridge(client, config, tool, render, candidate, snapshots, *, eviden
             thread.join()
 
 
-def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, codex=None, operating=None):
-    """Return a persisted verdict for the actual upload bytes; raise on unreadable setup."""
-    server = gate.server_root(server)
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    config_source = (home / "config.toml").read_bytes()
-    config = tomllib.loads(config_source.decode("utf-8"))
-    mcp = config["mcp_servers"][evals.SERVER]
-    if mcp.get("url", "").rstrip("/") != server + "/vxvue-desktop/mcp" or not config.get("model"):
-        raise ValueError("업로드와 평가가 같은 운영 MCP에 연결되는지 확인하세요.")
+def evaluator_cli(settings):
+    cli = settings.get("guide_evaluation.cli", "codex")
+    if cli not in ("codex", "claude"):
+        raise ValueError("config.yaml의 guide_evaluation.cli에는 codex 또는 claude를 적으세요.")
+    return cli
+
+
+def claude_arguments(settings):
+    """Claude Code uses the shared `ai.claude` command and model; the comparison may set its own effort."""
+    command = resolve_command(str(settings.get("ai.claude.command", "claude")))
+    model = settings.get("ai.claude.models.standard")
+    executable = shutil.which(command)
+    if not executable or not model:
+        raise ValueError("지침 비교를 실행할 Claude 실행 파일 또는 모델 설정을 찾지 못했습니다.")
+    return SimpleNamespace(claude=executable, model=model, timeout=420,
+                           effort=settings.get("guide_evaluation.claude_effort") or settings.get("ai.claude.effort", ""))
+
+
+def codex_arguments(config, config_source, codex=None):
     binary = "codex.exe" if os.name == "nt" else "codex"
     executable = codex or shutil.which(binary)
     if not executable and os.name == "nt":
@@ -347,6 +370,24 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
         windows_sandbox = config.get("windows", {}).get("sandbox")
         if windows_sandbox:
             args.preview_settings["windows.sandbox"] = windows_sandbox
+    return args
+
+
+def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, codex=None, operating=None):
+    """Return a persisted verdict for the actual upload bytes; raise on unreadable setup."""
+    settings = get_settings()
+    cli = evaluator_cli(settings)
+    server = gate.server_root(server)
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    config_source = (home / "config.toml").read_bytes()
+    config = tomllib.loads(config_source.decode("utf-8"))
+    mcp = config["mcp_servers"][evals.SERVER]
+    if mcp.get("url", "").rstrip("/") != server + "/vxvue-desktop/mcp" or (cli == "codex" and not config.get("model")):
+        raise ValueError("업로드와 평가가 같은 운영 MCP에 연결되는지 확인하세요.")
+    if cli == "claude":
+        args = claude_arguments(settings)
+    else:
+        args = codex_arguments(config, config_source, codex)
     library = LIBRARIES[product]
     with httpx.Client(timeout=40, follow_redirects=False, trust_env=False) as client:
         snapshots = gate.capture_snapshots(client, mcp)
@@ -365,14 +406,21 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
         tool, render = renderer(client, mcp, product, before)
         skills = gate.download_baseline(client, server)
         preview_id = secrets.token_hex(16)
+        recorded = {} if cli == "claude" else None
         with preview_bridge(client, mcp, tool, render, after, snapshots,
-                            evidence_documents=evidence_documents, preview_id=preview_id) as bridge:
+                            evidence_documents=evidence_documents, preview_id=preview_id, recorded=recorded) as bridge:
             tasks = [(case, phase, trial, variant) for case, phase, trial in gate.matrix()
                      for variant in ("baseline", "candidate")]
 
             def evaluate(job):
                 case, phase, trial, variant = job
-                result = evals.run_case(case, args, home, skill=skills[case.skill], preview_url=f"{bridge}/{variant}")
+                if cli == "claude":
+                    run = secrets.token_hex(8)
+                    recorded[run] = []
+                    result = evals.run_claude_case(case, args, skill=skills[case.skill], calls=recorded[run],
+                                                   preview_url=f"{bridge}/{variant}/{run}")
+                else:
+                    result = evals.run_case(case, args, home, skill=skills[case.skill], preview_url=f"{bridge}/{variant}")
                 return variant, {**result, "phase": phase, "trial": trial}
 
             results = {"baseline": [], "candidate": []}
@@ -393,7 +441,7 @@ def compare_upload(product, server, staged, desired, allow_prune, *, jobs=2, cod
     if report["problems"]:
         report["status"] = "INCOMPARABLE"
     path = gate.local_report_dir() / (datetime.now().strftime("%Y-%m-%d_%H%M%S_%f") + "-guide.json")
-    report.update(product=product, snapshots=snapshots, preview_id=preview_id, **results, guide_sha256={
+    report.update(product=product, evaluator=cli, snapshots=snapshots, preview_id=preview_id, **results, guide_sha256={
         side: [{"kind": kind, "file_name": name, "sha256": digest(data)} for (kind, name), data in inputs.items()]
         for side, inputs in (("baseline", baseline), ("candidate", candidate))
     })

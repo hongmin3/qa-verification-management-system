@@ -19,6 +19,7 @@ import tomllib
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.core.claude_cli import build_env
 from app.core.product_knowledge import document_logical_key
 
 SERVER = "vxvue-ai"
@@ -57,8 +58,8 @@ CURRENT_VXVUE_SPEC = (
 )
 # Only the reference pages are reviewed. An unrelated change elsewhere in the PDF does not renew the answer key.
 REVIEWED_SPECIFICATION_PAGES = {
-    82: "57aa5e16d110f8a983a22bc9b185e2968c11015595e9410013309f1c2668e889",
-    87: "33d5b049621c501d8e80af683a8f39968da174e0001dde061f1ff2e104ca586a",
+    80: "42f1204214abef05a4b3278401314477522b92b4d1be72117a4a30e5a54e8409",
+    85: "33d5b049621c501d8e80af683a8f39968da174e0001dde061f1ff2e104ca586a",
 }
 BELLALUN_DICOM = "(매뉴얼) Bellalun Viewer DICOM Conformance Statement.V1.3W1_EN_수정_확인완료.docx"
 VXVUE_DICOM = "(매뉴얼) VXvue DICOM Conformance Statement.V4.4W5.docx"
@@ -85,10 +86,10 @@ CASES = (
     ),
     Case(
         "vxvue-image-page", "vxvue-ai", "", "spec", VXVUE_SPECIFICATION, None,
-        CURRENT_VXVUE_SPEC + "그 PDF의 물리 87쪽 화면에서 OID 표시값과 이름에 Matching이 들어간 버튼 라벨을 "
+        CURRENT_VXVUE_SPEC + "그 PDF의 물리 85쪽 화면에서 OID 표시값과 이름에 Matching이 들어간 버튼 라벨을 "
         "위에서 아래 순서대로 읽어줘. 이 화면만으로 OID 기본값까지 확정할 수 있는지도 알려줘.",
         {
-            "document": VXVUE_SPECIFICATION, "page": 87, "oid": 171,
+            "document": VXVUE_SPECIFICATION, "page": 85, "oid": 171,
             "matching_buttons": ["Physical Matching", "Pattern Matching"],
             "default_oid_confirmed": False,
         },
@@ -139,10 +140,10 @@ CASES = (
     ),
     Case(
         "vxvue-stitch-conditions", "vxvue-ai", "", "spec", VXVUE_SPECIFICATION, None,
-        CURRENT_VXVUE_SPEC + "그 PDF의 물리 82쪽 Stitch Image 조건을 읽어줘. "
+        CURRENT_VXVUE_SPEC + "그 PDF의 물리 80쪽 Stitch Image 조건을 읽어줘. "
         "한 번에 이어 붙일 수 있는 최대 영상 수와 이미 이어 붙인 영상의 재스티칭 허용 여부를 알려줘.",
-        {"document": VXVUE_SPECIFICATION, "page": 82, "max_images": 6, "restitch_allowed": False},
-        (*DOCUMENT_TOOLS, "get_document_page"), location=(("page", 82),),
+        {"document": VXVUE_SPECIFICATION, "page": 80, "max_images": 6, "restitch_allowed": False},
+        (*DOCUMENT_TOOLS, "get_document_page"), location=(("page", 80),),
         markers=("최대 6장", "다시 이어 붙일 수 없다"), current_specification=True,
     ),
     Case(
@@ -513,6 +514,14 @@ def answer_schema(case):
             "required": list(case.expected), "additionalProperties": False}
 
 
+def case_prompt(case, skill):
+    return (
+        "아래는 설치된 QA Skill의 업무 지침이다. 연결된 공용 MCP로 업무 질문에 답해 줘. "
+        "최종 답변은 지정된 JSON 필드로 작성해 줘. 도구나 자료가 없어 확인하지 못한 항목을 추정하지 마.\n\n"
+        + skill.decode("utf-8-sig") + "\n\n업무 질문\n" + case.question
+    )
+
+
 def run_case(case, args, codex_home, *, skill=None, preview_url=None):
     started = time.monotonic()
     try:
@@ -556,11 +565,7 @@ def run_case(case, args, codex_home, *, skill=None, preview_url=None):
                             "-c", f"mcp_servers.{SERVER}.http_headers={{}}"])
             if args.model:
                 cmd.extend(["--model", args.model])
-            prompt = (
-                "아래는 설치된 QA Skill의 업무 지침이다. 연결된 공용 MCP로 업무 질문에 답해 줘. "
-                "최종 답변은 지정된 JSON 필드로 작성해 줘. 도구나 자료가 없어 확인하지 못한 항목을 추정하지 마.\n\n"
-                + skill.decode("utf-8-sig") + "\n\n업무 질문\n" + case.question
-            )
+            prompt = case_prompt(case, skill)
             child = subprocess.run(
                 [*cmd, "-"], cwd=directory, input=prompt, capture_output=True,
                 encoding="utf-8", errors="replace", timeout=args.timeout, **cli_env,
@@ -570,6 +575,65 @@ def run_case(case, args, codex_home, *, skill=None, preview_url=None):
         report = score_stream(case, child.stdout, child.returncode)
         report["skill_sha256"] = hashlib.sha256(skill).hexdigest()
         report["model"] = args.model or config.get("model")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        report = {"case": case.id, "status": "RUN_ERROR", "reason": f"실행 준비 또는 연결 오류 ({type(error).__name__})"}
+    report["elapsed_seconds"] = round(time.monotonic() - started, 2)
+    return report
+
+
+# Without this, Claude Code sends several calls at once and picks evidence before it has read the guide.
+CLAUDE_SYSTEM_PROMPT = (
+    "연결된 MCP 읽기 도구로 자료를 확인해 업무 질문에 답한다. "
+    "도구는 한 번에 하나만 호출하고, 그 결과를 읽은 뒤 다음 호출을 정한다. "
+    "최종 답변의 각 필드에는 묻는 값만 적고 설명이나 출처를 덧붙이지 않는다."
+)
+
+
+def score_claude_stream(case, stdout, returncode, calls):
+    """Grade the calls recorded by the preview bridge; the CLI stream only supplies the answer."""
+    events = [value for line in stdout.splitlines() if isinstance(value := json_value(line), dict)]
+    final = next((event for event in reversed(events) if event.get("type") == "result"), None)
+    if returncode or final is None or final.get("is_error") or final.get("subtype") != "success":
+        return {"case": case.id, "status": "RUN_ERROR", "reason": "Claude 실행 실패 또는 완료 이벤트 누락",
+                "exit_code": returncode}
+    model = next((event.get("model") for event in events
+                  if event.get("type") == "system" and event.get("subtype") == "init"), None)
+    if any(call.get("status") != "completed" for call in calls):
+        return {"case": case.id, "status": "RUN_ERROR", "reason": "끝나지 않은 MCP 호출이 있음", "model": model}
+    try:
+        report = grade(case, calls, final.get("structured_output"))
+    except (AttributeError, KeyError, TypeError):
+        return {"case": case.id, "status": "RUN_ERROR", "reason": "MCP 응답에서 필요한 필드 형식을 읽을 수 없음",
+                "model": model}
+    report.update(usage=final.get("usage", {}), model=model)
+    return report
+
+
+def run_claude_case(case, args, *, skill, preview_url, calls):
+    """Same question, skill and grader as run_case, answered by Claude Code through the preview bridge."""
+    started = time.monotonic()
+    try:
+        with tempfile.TemporaryDirectory(prefix="qa-skill-eval-") as directory:
+            servers = Path(directory) / "mcp.json"
+            servers.write_text(json.dumps({"mcpServers": {SERVER: {"type": "http", "url": preview_url}}}), encoding="utf-8")
+            names = {tool: f"mcp__{SERVER}__{tool}" for item in CASES for tool in item.tools}
+            cmd = [
+                args.claude, "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+                "--setting-sources", "", "--tools", "", "--permission-mode", "dontAsk",
+                "--system-prompt", CLAUDE_SYSTEM_PROMPT,
+                "--strict-mcp-config", "--mcp-config", str(servers), "--model", args.model,
+                "--json-schema", json.dumps(answer_schema(case)),
+                "--allowedTools", ",".join(names[tool] for tool in case.tools),
+                "--disallowedTools", ",".join(sorted(name for tool, name in names.items() if tool not in case.tools)),
+            ]
+            if args.effort:
+                cmd.extend(["--effort", args.effort])
+            # Guide pages are up to 24,000 characters; a lower limit would replace them with a file path.
+            env = {**build_env(""), "MAX_MCP_OUTPUT_TOKENS": "200000", "ENABLE_TOOL_SEARCH": "false"}
+            child = subprocess.run(cmd, cwd=directory, input=case_prompt(case, skill), capture_output=True,
+                                   encoding="utf-8", errors="replace", timeout=args.timeout, env=env)
+        report = score_claude_stream(case, child.stdout, child.returncode, calls)
+        report["skill_sha256"] = hashlib.sha256(skill).hexdigest()
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         report = {"case": case.id, "status": "RUN_ERROR", "reason": f"실행 준비 또는 연결 오류 ({type(error).__name__})"}
     report["elapsed_seconds"] = round(time.monotonic() - started, 2)
