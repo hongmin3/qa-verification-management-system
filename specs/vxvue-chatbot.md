@@ -487,6 +487,27 @@ VXvue·Bellalun의 수집 업로드는 통합 QA 지침이 바뀌면 첫 파일 
 - 후보의 승인 범위 밖 셀 값과 수식은 최신 원본과 같아야 한다. 최신 원본에서 이미 승인값과 일치하는 셀은 재적용 대상에서 제외한다.
 - 검사는 파일과 서버를 읽기 전용으로 다룬다. 레이아웃, 개체, 게시와 색인 확인은 운영 지침에서 별도로 검증한다.
 
+### REQ-VXVUECHATBOT-030 기존 Redmine 이슈의 댓글·상태 수정
+
+**하는 일** 사용자가 승인한 종료·보류 댓글과 상태·등급을 기존 Redmine 이슈에 저장한다. 사용자 PC에서 본인 키로 실행하며 서버는 쓰지 않는다.
+
+**입력** 이슈 번호와 바꿀 상태 번호, 사용자 정의 항목, 댓글을 적은 JSON이다. 여러 이슈를 한 파일에 적을 수 있다. 제목·본문·담당자는 받지 않는다.
+
+1. 시험 실행이 기본이다. 이슈를 읽기만 하고 바뀔 값의 전후, 댓글 전문, 승인용 해시(`plan_sha256`)를 만든다.
+2. 해시에는 서버 주소, 읽은 시점의 이슈 내용, 전송 내용이 들어간다. 실제 수정은 승인한 해시가 현재 해시와 같을 때만 한다.
+3. 이슈마다 쓰기 직전에 다시 읽어 시험 때와 같은지 확인하고, 댓글·상태·항목을 한 요청으로 한 번만 보낸다.
+4. 다시 조회해 상태, 모든 사용자 정의 항목, 댓글, 제목과 본문을 대조한다.
+
+**지킬 것**
+
+- 완료 상태로 바꿀 때 Close 사유와 Close Version이 비어 있으면 거부한다. 사양문의처럼 Close 사유 항목이 없는 프로젝트는 Close Version만 본다. 보류 상태에서 두 값이 남아 있으면 거부한다.
+- 같은 댓글이 이미 있거나, 이슈에 없는 항목이거나, 허용 프로젝트가 아니거나, 민감정보로 보이는 값이 있으면 거부한다.
+- API 키는 출력하거나 저장하지 않는다. 거부한 계획의 댓글과 값도 결과 파일에 남기지 않는다.
+
+**안 될 때** 응답이 끊기거나 오류여도 다시 보내지 않고 재조회로 저장 여부를 가린다. 끝내 확인되지 않으면 늦게 저장될 수 있으니 직접 확인하라고 알린다. 한 이슈라도 실패하거나 저장값이 다르면 남은 이슈는 수정하지 않고 어디까지 처리했는지 남긴다.
+
+이유: Redmine은 권한이 없는 상태 변경을 오류 없이 무시할 수 있어 응답 코드만으로는 저장을 확인할 수 없다.
+
 ## 11. 테스트 사양
 
 ### TEST-VXVUECHATBOT-001 화면·첨부·소유 확인
@@ -533,6 +554,10 @@ VXvue·Bellalun의 수집 업로드는 통합 QA 지침이 바뀌면 첫 파일 
 
 합성 XLSX로 동시 변경 보존, 같은 승인 셀 충돌, TC 식별값 변경, 승인 외 값과 수식 변경, 빠진 승인값, 기준 해시 변경과 같은 후보의 재실행을 확인한다.
 
+### TEST-VXVUECHATBOT-012 기존 이슈 수정 도구
+
+가짜 Redmine으로 시험 실행의 쓰기 0회, 승인 해시 불일치와 이슈 변경 거부, 종료·보류 항목 검사, 무시된 상태 변경 검출, 응답 끊김과 재조회 실패 뒤 재전송 없음, 거부한 비밀값의 미저장, 여러 이슈 중 실패 뒤 중단을 확인한다.
+
 ## 12. 요구사항 추적성
 
 <!-- Skill 동기화 시험은 문서 DB 등록 없이 실제 자산 확정 경로를 사용한다. -->
@@ -568,3 +593,4 @@ VXvue·Bellalun의 수집 업로드는 통합 QA 지침이 바뀌면 첫 파일 
 | REQ-VXVUECHATBOT-027 | `scripts/qa_skill_compare.py`, `scripts/deploy.ps1` | `tests/test_qa_skill_compare.py` | implemented |
 | REQ-VXVUECHATBOT-028 | `scripts/qa_guide_compare.py`, `scripts/qa_skill_eval.py`, `app/core/knowledge_push.py` | `tests/test_qa_guide_compare.py` | implemented |
 | REQ-VXVUECHATBOT-029 | `scripts/verify_vxvue_main_tc_merge.py` | `tests/test_vxvue_main_tc_merge.py` | implemented |
+| REQ-VXVUECHATBOT-030 | `scripts/vxvue_issue_tools/update_redmine_issue.py` | TEST-VXVUECHATBOT-012: `tests/test_vxvue_issue_update.py` | implemented |
